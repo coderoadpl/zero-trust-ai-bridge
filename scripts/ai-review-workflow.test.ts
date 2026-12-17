@@ -812,7 +812,7 @@ describe('AI review workflow security and drift', () => {
     for (const [name, job] of Object.entries(ci.jobs)) {
       expect(job.steps.at(-1)?.run).toBe(`pnpm run ${name}`);
       expect(job.steps.some((step) => step.run === 'pnpm install --frozen-lockfile')).toBe(true);
-      expect(job.steps.find((step) => step.uses?.startsWith('actions/setup-node@'))?.with?.['node-version-file']).toBe('package.json');
+      expect(job.steps.find((step) => step.uses?.startsWith('actions/setup-node@'))?.with?.['node-version']).toBe('24');
       for (const step of job.steps) if (step.uses !== undefined) expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
     }
     expect(ci.jobs.check?.steps.at(-2)?.run).toBe('pnpm exec playwright install --with-deps chromium');
@@ -1183,6 +1183,23 @@ describe('AI review inert snapshot preparation', () => {
     const missing = runPreparation(fixture, fixture.metadata, { TRUSTED_ROOT: fixture.repository });
     expect(missing.status).not.toBe(0);
     expect(missing.stderr).toContain('bootstrap-not-installed');
+  });
+
+  it('falls back to exact head SHA fetch when synthetic pull ref lags behind PR metadata', () => {
+    const fixture = preparationFixture(0);
+    git(fixture.repository, 'config', 'uploadpack.allowReachableSHA1InWant', 'true');
+    git(fixture.repository, 'update-ref', 'refs/pull/42/head', fixture.base);
+    const prepared = runPreparation(fixture);
+    expect(prepared.status, prepared.stderr).toBe(0);
+    expect(prepared.outputs).toContain('prepared=true');
+    expect(prepared.outputs).toContain(`head_sha=${fixture.head}`);
+    const unreachable = runPreparation(
+      fixture,
+      { ...fixture.metadata, head: { ...fixture.metadata.head, sha: 'e'.repeat(40) } },
+      { EXPECTED_HEAD_SHA: 'e'.repeat(40) },
+    );
+    expect(unreachable.status).not.toBe(0);
+    expect(unreachable.outputs).toContain('reason=base_moved');
   });
 
   it('revalidates only the exact live open nondraft base/head target', () => {
