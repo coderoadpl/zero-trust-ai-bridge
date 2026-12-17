@@ -1,4 +1,24 @@
+import { accessSync, constants, readFileSync } from 'node:fs';
+
 import { configDefaults, defineConfig, type TestProjectInlineConfiguration } from 'vitest/config';
+
+const selectCiLinuxRamTempDir = (): void => {
+  if (process.env.CI !== 'true' || process.platform !== 'linux' || process.env.TMPDIR) return;
+  try {
+    const shmMount = readFileSync('/proc/mounts', 'utf8')
+      .split('\n')
+      .map((line) => line.split(' '))
+      .find((fields) => fields[1] === '/dev/shm' && fields[2] === 'tmpfs');
+    const options = shmMount?.[3]?.split(',') ?? [];
+    if (!shmMount || options.includes('noexec') || options.includes('ro')) return;
+    accessSync('/dev/shm', constants.W_OK | constants.X_OK);
+    process.env.TMPDIR = '/dev/shm';
+  } catch {
+    return;
+  }
+};
+
+selectCiLinuxRamTempDir();
 
 const postgresTestFiles = 'adapters/**/*.postgres.test.ts';
 
