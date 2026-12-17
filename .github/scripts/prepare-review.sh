@@ -150,9 +150,15 @@ fi
   "+refs/pull/$pr/head:refs/ai-review/fetched-head" \
   "+refs/heads/$base_ref:refs/ai-review/fetched-base"
 
-if [ "$("${git_safe[@]}" rev-parse refs/ai-review/fetched-head)" != "$head_sha" ] || \
-   [ "$("${git_safe[@]}" rev-parse refs/ai-review/fetched-base)" != "$base_sha" ]; then
+if [ "$("${git_safe[@]}" rev-parse refs/ai-review/fetched-base)" != "$base_sha" ]; then
   fail_base_moved "Fetched refs do not match pinned PR metadata"
+fi
+if [ "$("${git_safe[@]}" rev-parse refs/ai-review/fetched-head)" != "$head_sha" ]; then
+  if ! "${fetch_git[@]}" fetch --no-tags --no-recurse-submodules "$origin" "$head_sha" || \
+     [ "$("${git_safe[@]}" rev-parse FETCH_HEAD)" != "$head_sha" ]; then
+    fail_base_moved "Fetched refs do not match pinned PR metadata"
+  fi
+  "${git_safe[@]}" update-ref refs/ai-review/fetched-head "$head_sha"
 fi
 "${git_safe[@]}" update-ref refs/ai-review/base "$base_sha"
 "${git_safe[@]}" update-ref refs/ai-review/head "$head_sha"
