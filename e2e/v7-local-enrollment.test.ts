@@ -618,11 +618,14 @@ describe('local v7 console', () => {
       const head = seatPath(executor);
       const previous = join(root, 'previous.json');
       const stale = await status(dev('open', executor), 'epoch=1 checkpoint=');
+      await effectRuntime.afterV7ForecastHorizon();
       await status(dev('backup', executor, previous, stale), 'backup=verified');
       await status(own('issue', owner, 'software-fixture'), 'grant=');
       await status(dev('accept', executor, rosterFile, grantFile), 'epoch=2 checkpoint=');
+      await effectRuntime.afterV7ForecastHorizon();
       expect((await dev('accept', executor, rosterFile, grantFile)).err).toBe('executor: conflict');
       const current = await status(dev('open', executor), 'epoch=2 checkpoint=');
+      await effectRuntime.afterV7ForecastHorizon();
       expect((await stat(head)).mode & 0o777).toBe(0o600);
       expect((await stat(kit)).mode & 0o777).toBe(0o600);
       const restoreDir = join(root, 'restore');
@@ -642,6 +645,7 @@ describe('local v7 console', () => {
       }
       expect((await dev('restore', executor, archive, current)).err).toBe('executor: conflict');
       const copied = await status(dev('restore', restoreDir, archive, current), 'epoch=2 checkpoint=');
+      await effectRuntime.afterV7ForecastHorizon();
       expect(copied).not.toBe(current);
       expect((await dev('restore', restoreDir, archive, current)).err).toBe('executor: conflict');
       await status(dev('open', restoreDir), 'epoch=2 checkpoint=');
