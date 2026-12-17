@@ -42,3 +42,5 @@ Regenerate with `pnpm run oss:hygiene:workflow` and `pnpm run ai:review:workflow
 The gates intentionally fail closed until their trusted base contains the scripts, prompts and policy. Land the supporting files before enabling the generated workflows. Workflow files are delivered separately for an identity with workflow-write permission. Configure required check names only after observing their runs; this document does not modify repository rulesets.
 
 A maintainer resolves capacity failures by restoring a configured subscription slot, not by accepting an empty verdict. For fork PRs, import the reviewed change to a repository-owned branch; do not expose secrets to the fork or execute its checkout. CI, hygiene and code review must all evaluate the final candidate again after a change.
+
+See `SECURITY.md` for vulnerability reporting guidelines.
