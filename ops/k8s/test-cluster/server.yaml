@@ -1,0 +1,213 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ztab-data
+  labels:
+    app.kubernetes.io/name: ztab-server
+    app.kubernetes.io/part-of: ztab
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ztab-server-config
+  labels:
+    app.kubernetes.io/name: ztab-server
+    app.kubernetes.io/part-of: ztab
+data:
+  ZTAB_DB_DRIVER: postgres
+  ZTAB_DB_PATH: /data/db
+  ZTAB_HOST: 0.0.0.0
+  ZTAB_PORT: "47310"
+  ZTAB_OWNER_ALLOW_REMOTE: "true"
+  ZTAB_OWNER_PEER_ALLOWLIST: "{{OWNER_PEER_ALLOWLIST}}"
+  ZTAB_PUBLIC_ORIGIN: {{PUBLIC_ORIGIN}}
+  ZTAB_PUBLIC_BASE_PATH: /ztab
+  ZTAB_GMAIL_ADAPTER: fake
+  ZTAB_DRIVE_ADAPTER: fake
+  ZTAB_FAKE_DRIVE_STATE_FILE: /data/db/fake-drive-state.json
+  ZTAB_HTTP_ADAPTER: real
+  ZTAB_AUDIT_ANCHOR_FILE: /data/db/ztab-audit.anchor
+  ZTAB_BACKUP_DIR: /data/backups
+  ZTAB_RELEASE_ENABLED: "true"
+  ZTAB_WS_AGENT_AUTH: "{{ZTAB_WS_AGENT_AUTH}}"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ztab-server
+  labels:
+    app.kubernetes.io/name: ztab-server
+    app.kubernetes.io/part-of: ztab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ztab-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ztab-server
+        app.kubernetes.io/part-of: ztab
+      annotations:
+        ztab.test-cluster/config-hash: "{{CONFIG_HASH}}"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: migrate
+          image: "{{IMAGE}}"
+          command: [node, --import, tsx, adapters/db/migrate.ts]
+          envFrom:
+            - configMapRef:
+                name: ztab-server-config
+            - secretRef:
+                name: ztab-server-env
+          env:
+            - name: APP_COMMIT_SHA
+              value: "{{COMMIT_SHA}}"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: server
+          image: "{{IMAGE}}"
+          envFrom:
+            - configMapRef:
+                name: ztab-server-config
+            - secretRef:
+                name: ztab-server-env
+          env:
+            - name: APP_COMMIT_SHA
+              value: "{{COMMIT_SHA}}"
+          ports:
+            - name: http
+              containerPort: 47310
+          readinessProbe:
+            httpGet:
+              path: /api/health/ready
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: localhost
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health/live
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: localhost
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ztab-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ztab-server
+  labels:
+    app.kubernetes.io/name: ztab-server
+    app.kubernetes.io/part-of: ztab
+spec:
+  selector:
+    app.kubernetes.io/name: ztab-server
+  ports:
+    - name: http
+      port: 47310
+      targetPort: http
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: ztab-strip-prefix
+  labels:
+    app.kubernetes.io/part-of: ztab
+spec:
+  stripPrefix:
+    prefixes:
+      - /ztab
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ztab
+  labels:
+    app.kubernetes.io/name: ztab-server
+    app.kubernetes.io/part-of: ztab
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: ztab-ztab-strip-prefix@kubernetescrd
+    traefik.ingress.kubernetes.io/router.priority: "1000"
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /ztab
+            pathType: Exact
+            backend:
+              service:
+                name: ztab-server
+                port:
+                  name: http
+          - path: /ztab/
+            pathType: Prefix
+            backend:
+              service:
+                name: ztab-server
+                port:
+                  name: http

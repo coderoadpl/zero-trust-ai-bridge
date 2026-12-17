@@ -1,0 +1,90 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ztab-v7-off-node-shipper
+  namespace: "${SHIPPER_NAMESPACE}"
+spec:
+  suspend: true
+  schedule: '0 */6 * * *'
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      parallelism: 1
+      completions: 1
+      backoffLimit: 0
+      activeDeadlineSeconds: 90
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: ztab-v7-off-node-shipper
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 17417
+            runAsGroup: 17417
+            fsGroup: 17417
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: shipper
+              image: "${SHIPPER_IMAGE_AT_SHA256}"
+              imagePullPolicy: Always
+              command: [node, --import, tsx, /app/scripts/v7-off-node-shipper.ts]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 96Mi
+                limits:
+                  cpu: 500m
+                  memory: 192Mi
+              volumeMounts:
+                - name: published
+                  mountPath: /var/lib/ztab-published
+                  readOnly: true
+                - name: access
+                  mountPath: /run/ztab-shipper
+                  readOnly: true
+          volumes:
+            - name: published
+              persistentVolumeClaim:
+                claimName: "${ARCHIVE_ONLY_PVC}"
+                readOnly: true
+            - name: access
+              secret:
+                secretName: "${SHIPPER_RUNTIME_SECRET}"
+                defaultMode: 288
+                items:
+                  - key: config.json
+                    path: config.json
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ztab-v7-off-node-shipper
+  namespace: "${SHIPPER_NAMESPACE}"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ztab-v7-off-node-shipper
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - ipBlock:
+            cidr: "${APPROVED_STORAGE_IPV4}/32"
+      ports:
+        - protocol: TCP
+          port: ${APPROVED_STORAGE_HTTPS_PORT}

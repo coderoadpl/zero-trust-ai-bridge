@@ -1,0 +1,4 @@
+{$A1_FIXTURE_HOST} {
+	tls {$A1_FIXTURE_TLS_CERT} {$A1_FIXTURE_TLS_KEY}
+	reverse_proxy 127.0.0.1:9473
+}

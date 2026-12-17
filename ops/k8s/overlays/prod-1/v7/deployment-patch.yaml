@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ztab-control-plane-v7
+spec:
+  template:
+    spec:
+      serviceAccountName: ztab-v7-plane
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: prepare-data
+          image: registry.example.invalid/ztab/plane@sha256:1111111111111111111111111111111111111111111111111111111111111111
+          imagePullPolicy: Always
+          command:
+            - node
+            - -e
+            - |-
+              const fs = require('node:fs');
+              const path = '/var/lib/ztab-v7/data';
+              let created = false;
+              try {
+                fs.mkdirSync(path, { mode: 0o700 });
+                created = true;
+              } catch (error) {
+                if (error.code !== 'EEXIST') throw error;
+              }
+              const fd = fs.openSync(path, fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+              try {
+                const dir = fs.fstatSync(fd);
+                if (dir.uid !== 1000) throw new Error('Unexpected v7 data owner');
+                if (created) fs.fchmodSync(fd, 0o700);
+                if ((fs.fstatSync(fd).mode & 0o7777) !== 0o700) throw new Error('Unexpected v7 data mode');
+              } finally {
+                fs.closeSync(fd);
+              }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/ztab-v7}
+      containers:
+        - name: plane
+          image: registry.example.invalid/ztab/plane@sha256:1111111111111111111111111111111111111111111111111111111111111111
+          readinessProbe:
+            httpGet:
+              httpHeaders:
+                - {name: Host, value: kit.example.invalid}
+          resources:
+            requests: {memory: 384Mi}
+            limits: {memory: 448Mi}
+          env:
+            - {name: ZTAB_V7_ORIGIN, value: https://kit.example.invalid}
+            - {name: ZTAB_V7_DATA, value: /var/lib/ztab-v7/data}
+            - {name: ZTAB_V7_LISTEN_HOST, value: '0.0.0.0'}
+            - {name: ZTAB_V7_LISTEN_PORT, value: '47317'}
+            - {name: ZTAB_V7_TENANT, value: __TENANT__}
+            - {name: ZTAB_V7_SIGNER_SPKI, value: __SIGNER_SPKI__}
+            - {name: ZTAB_V7_READER_SHA256, value: __READER_SHA256__}
+            - {name: ZTAB_V7_WRITER_SHA256, value: __WRITER_SHA256__}
+            - {name: ZTAB_V7_MAIL_AGENT_SHA256, value: __MAIL_AGENT_SHA256__}
+            - {name: ZTAB_V7_MAIL_OWNER_SHA256, value: __MAIL_OWNER_SHA256__}
+            - {name: ZTAB_V7_MAIL_EXECUTOR_SHA256, value: __MAIL_EXECUTOR_SHA256__}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/ztab-v7}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: ztab-v7-kit-data}
+        - name: tmp
+          emptyDir: {sizeLimit: 32Mi}

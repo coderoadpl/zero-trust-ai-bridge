@@ -1,0 +1,21 @@
+[Unit]
+Description=zero-trust-ai-bridge
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory={{REPOSITORY_ROOT}}
+Environment=ZTAB_ENV_FILE={{ENV_FILE}}
+Environment=PATH={{SERVICE_PATH}}
+EnvironmentFile={{ENV_FILE}}
+ExecStart={{PNPM}} run start
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths={{READ_WRITE_PATHS}}
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

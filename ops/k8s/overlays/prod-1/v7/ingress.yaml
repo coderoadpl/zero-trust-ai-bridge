@@ -1,0 +1,23 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ztab-control-plane-v7
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: 'true'
+    traefik.ingress.kubernetes.io/router.tls.options: ztab-v7-kit-ztab-v7-tls13@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [kit.example.invalid]
+      secretName: ztab-v7-kit-tls
+  rules:
+    - host: kit.example.invalid
+      http:
+        paths:
+          - path: /v7
+            pathType: Prefix
+            backend:
+              service:
+                name: ztab-control-plane-v7
+                port: {name: http}

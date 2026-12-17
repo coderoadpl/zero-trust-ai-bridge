@@ -1,0 +1,27 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const tsxBin = resolve(repoRoot, 'node_modules/.bin/tsx');
+const entry = resolve(repoRoot, 'apps/cli/src/main.ts');
+const tsconfig = resolve(repoRoot, 'tsconfig.json');
+const child = spawn(tsxBin, ['--tsconfig', tsconfig, entry, ...process.argv.slice(2)], {
+  cwd: process.cwd(),
+  env: process.env,
+  stdio: 'inherit',
+});
+
+child.once('exit', (code, signal) => {
+  if (signal !== null) {
+    process.kill(process.pid, signal);
+    return;
+  }
+  process.exit(code ?? 1);
+});
+
+child.once('error', (cause) => {
+  console.error(String(cause));
+  process.exit(1);
+});

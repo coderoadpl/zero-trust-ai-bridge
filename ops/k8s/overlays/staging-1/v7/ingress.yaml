@@ -1,0 +1,24 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ztab-control-plane-v7
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: 'true'
+    traefik.ingress.kubernetes.io/router.tls.options: zero-trust-ai-bridge-ztab-v7-staging-tls13@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [UNRENDERED]
+      secretName: ztab-v7-staging-tls
+  rules:
+    - host: UNRENDERED
+      http:
+        paths:
+          - path: /v7
+            pathType: Prefix
+            backend:
+              service:
+                name: ztab-control-plane-v7
+                port: {name: http}

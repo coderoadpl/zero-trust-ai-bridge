@@ -1,0 +1,143 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: PVC_PLACEHOLDER
+  namespace: ztab-zk
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: v7-trial
+  namespace: ztab-zk
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app.kubernetes.io/name: v7-trial}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: v7-trial}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {kubernetes.io/hostname: test-1}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+        appArmorProfile: {type: Unconfined}
+      initContainers:
+        - name: prepare-data
+          image: IMAGE_PLACEHOLDER
+          command:
+            - node
+            - -e
+            - >-
+              const fs = require('node:fs');
+              const dir = fs.statSync('/volume');
+              if ((dir.mode & 0o777) !== 0o700) fs.chmodSync('/volume', 0o700);
+              if (dir.uid !== 1000 || dir.gid !== 1000) fs.chownSync('/volume', 1000, 1000);
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [CHOWN]}
+          volumeMounts:
+            - {name: data, mountPath: /volume}
+      containers:
+        - name: plane
+          image: IMAGE_PLACEHOLDER
+          env:
+            - {name: ZTAB_V7_LISTEN_HOST, value: '0.0.0.0'}
+          envFrom:
+            - configMapRef: {name: CONFIG_PLACEHOLDER}
+          ports:
+            - {name: http, containerPort: 47317}
+          readinessProbe:
+            httpGet:
+              path: /v7/health
+              port: http
+              httpHeaders:
+                - {name: Host, value: HOST_PLACEHOLDER}
+          resources:
+            requests: {cpu: 250m, memory: MEMORY_PLACEHOLDER}
+            limits: {cpu: '1', memory: MEMORY_PLACEHOLDER}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/ztab-v7}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: PVC_PLACEHOLDER}
+        - name: tmp
+          emptyDir: {sizeLimit: 32Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: v7-trial
+  namespace: ztab-zk
+spec:
+  selector: {app.kubernetes.io/name: v7-trial}
+  ports:
+    - {name: http, port: 47317, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: v7-trial-ingress-only
+  namespace: ztab-zk
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: v7-trial}
+  policyTypes: [Ingress, Egress]
+  egress: []
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: traefik}
+      ports:
+        - {protocol: TCP, port: 47317}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: v7-trial
+  namespace: ztab-zk
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: 'true'
+    traefik.ingress.kubernetes.io/router.priority: 'PRIORITY_PLACEHOLDER'
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [HOST_PLACEHOLDER]
+      secretName: v7-trial-ingress-tls
+  rules:
+    - host: HOST_PLACEHOLDER
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: v7-trial
+                port: {name: http}

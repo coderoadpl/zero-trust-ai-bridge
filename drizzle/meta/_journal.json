@@ -1,0 +1,167 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1790110026308,
+      "tag": "0000_ledger_persistence",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1790110900000,
+      "tag": "0001_rate_limit_counters",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1790111300000,
+      "tag": "0002_project_lifecycle_client_ref",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1790111700000,
+      "tag": "0003_approval_allow_stale",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1790112100000,
+      "tag": "0004_audit_seq_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1790112500000,
+      "tag": "0005_audit_findings",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1790112900000,
+      "tag": "0006_operation_result_preview",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1790113300000,
+      "tag": "0007_retention_nullable_input",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1790113700000,
+      "tag": "0008_keys_rotated_audit_action",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1790114100000,
+      "tag": "0009_owner_auth_bootstrap",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1790114500000,
+      "tag": "0010_resolve_call_kind",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1790114900000,
+      "tag": "0011_connection_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1790115300000,
+      "tag": "0012_connection_refresh_token_issued_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1790115700000,
+      "tag": "0013_backup_created_audit_action",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1790116100000,
+      "tag": "0014_notification_deliveries",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1790116500000,
+      "tag": "0015_revocation_and_project_decision_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1790116900000,
+      "tag": "0016_project_execution_binding",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1790117300000,
+      "tag": "0017_secret_pools",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1790117700000,
+      "tag": "0018_connectionless_credentials",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1790118100000,
+      "tag": "0019_secret_release",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1790118500000,
+      "tag": "0020_release_notification",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1790118900000,
+      "tag": "0021_release_lease_opened_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1790119300000,
+      "tag": "0022_websocket_audit",
+      "breakpoints": true
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "broker/main.ts",
+    "apps/executor/src/main.ts",
+    "apps/owner/src/main.ts",
+    "apps/owner/src/transport/main.ts",
+    "apps/control-plane/src/entry.node.ts",
+    "adapters/db/postgres-lane-child.ts",
+    "apps/cli/src/owner-main.ts",
+    "apps/cli/src/v7-mail/main.ts",
+    "scripts/v7-executor-step.ts",
+    "e2e-web/**/*.spec.ts",
+    "eslint-plugin-zero-trust-ai-bridge/index.js",
+    "eslint-plugin-zero-trust-ai-bridge/rules/*.test.js"
+  ],
+  "project": ["**/*.{ts,tsx,js}"],
+  "tags": ["-@public"],
+  "rules": {
+    "files": "error",
+    "dependencies": "error",
+    "devDependencies": "error",
+    "unlisted": "error",
+    "unresolved": "error",
+    "binaries": "error",
+    "duplicates": "error",
+    "exports": "error",
+    "types": "error",
+    "nsExports": "error",
+    "nsTypes": "error",
+    "enumMembers": "error"
+  }
+}

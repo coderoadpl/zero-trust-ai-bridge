@@ -1,0 +1,448 @@
+{
+  "detectors": {
+    "ipv4": true,
+    "shared-ipv4": true,
+    "ipv6": true,
+    "address-host": true,
+    "tailnet-host": true,
+    "provider-host": true,
+    "secret-reference": true,
+    "home-path": true,
+    "credential": true,
+    "private-term": true,
+    "forbidden-path": true,
+    "unscanned-content": true,
+    "registry-host": true
+  },
+  "pathRules": [
+    {
+      "glob": ".claude/**",
+      "message": "Keep installation data outside the product tree."
+    },
+    {
+      "glob": "ops/production-repo/**",
+      "message": "Keep installation data outside the product tree."
+    },
+    {
+      "glob": "docs/ops/production.md",
+      "message": "Keep installation data outside the product tree."
+    },
+    {
+      "glob": "docs/ops/test-cluster.md",
+      "message": "Keep installation data outside the product tree."
+    },
+    {
+      "glob": "docs/ops/v7-test-1-trial.md",
+      "message": "Keep installation data outside the product tree."
+    },
+    {
+      "glob": "tasks/backoffice-inventory*.md",
+      "message": "Keep installation data outside the product tree."
+    },
+    {
+      "glob": "tasks/plan-v7-deploy.md",
+      "message": "Keep installation data outside the product tree."
+    }
+  ],
+  "allowlist": [
+    {
+      "path": ".github/oss-hygiene/policy.json",
+      "detector": "address-host",
+      "pattern": "127\\.0\\.0\\.1\\.nip\\.io",
+      "reason": "Exact finite set of policy literals for the documented offline fixtures and range table."
+    },
+    {
+      "path": ".github/oss-hygiene/policy.json",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.0\\.0|192\\.0\\.0\\.8|192\\.88\\.99\\.0|192\\.88\\.99\\.1|1\\.1\\.1\\.1|8\\.8\\.8\\.8|100\\.63\\.255\\.255|100\\.128\\.0\\.0|172\\.15\\.255\\.255|172\\.32\\.0\\.0|192\\.0\\.1\\.1|198\\.17\\.255\\.255|198\\.20\\.0\\.0|223\\.255\\.255\\.255|8\\.8\\.4\\.4|1\\.2\\.3\\.4|2\\.5\\.4\\.3|128\\.0\\.0\\.1|2\\.5\\.29\\.19|2\\.5\\.29\\.17",
+      "reason": "Exact finite set of policy literals for the documented offline fixtures and range table."
+    },
+    {
+      "path": ".github/oss-hygiene/policy.json",
+      "detector": "ipv6",
+      "pattern": "2002::|2002:c0a8:0101::1|2002:0808:0808::1|2000::|2001::|2001:1ff::1|2001:0:4136:e378::1|3fff::|3fff:fff::1|2001:200::1|2001:4860:4860::8888|2606:4700::1111|2620:0:2d0:200::10|3ffe::1|3fff:1000::1|2a00:1450:4001:80b::200e",
+      "reason": "Exact finite set of policy literals for the documented offline fixtures and range table."
+    },
+    {
+      "path": ".github/oss-hygiene/policy.json",
+      "detector": "shared-ipv4",
+      "pattern": "100\\.64\\.0\\.0|100\\.64\\.0\\.1|100\\.127\\.255\\.254|100\\.64\\.0\\.2|100\\.64\\.0\\.7",
+      "reason": "Exact finite set of policy literals for the documented offline fixtures and range table."
+    },
+    {
+      "path": "adapters/http/address-policy.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.0\\.0|192\\.0\\.0\\.8|192\\.88\\.99\\.0|192\\.88\\.99\\.1|1\\.1\\.1\\.1|8\\.8\\.8\\.8|100\\.63\\.255\\.255|100\\.128\\.0\\.0|172\\.15\\.255\\.255|172\\.32\\.0\\.0|192\\.0\\.1\\.1|192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])|198\\.17\\.255\\.255|198\\.20\\.0\\.0|223\\.255\\.255\\.255|8\\.8\\.4\\.4|1\\.2\\.3\\.4",
+      "reason": "Closed finite set of address-classification boundary vectors and offline egress fixtures; no installation endpoint."
+    },
+    {
+      "path": "adapters/http/address-policy.test.ts",
+      "detector": "ipv6",
+      "pattern": "2002::|2002:c0a8:0101::1|2002:0808:0808::1|2000::|2001::|2001:1ff::1|2001:0:4136:e378::1|3fff::|3fff:fff::1|2001:200::1|2001:4860:4860::8888|2606:4700::1111|2620:0:2d0:200::10|3ffe::1|3fff:1000::1|2a00:1450:4001:80b::200e",
+      "reason": "Closed finite set of address-classification boundary vectors and offline egress fixtures; no installation endpoint."
+    },
+    {
+      "path": "adapters/http/address-policy.test.ts",
+      "detector": "shared-ipv4",
+      "pattern": "100\\.64\\.0\\.0|100\\.64\\.0\\.1|100\\.127\\.255\\.254",
+      "reason": "Closed finite set of address-classification boundary vectors and offline egress fixtures; no installation endpoint."
+    },
+    {
+      "path": "adapters/http/address-policy.ts",
+      "detector": "ipv4",
+      "value": "192.0.0.0",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "adapters/http/address-policy.ts",
+      "detector": "ipv4",
+      "value": "192.88.99.0",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "adapters/http/address-policy.ts",
+      "detector": "ipv6",
+      "value": "2000::",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "adapters/http/address-policy.ts",
+      "detector": "ipv6",
+      "value": "2001::",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "adapters/http/address-policy.ts",
+      "detector": "ipv6",
+      "value": "2002::",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "adapters/http/address-policy.ts",
+      "detector": "ipv6",
+      "value": "3fff::",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "adapters/http/address-policy.ts",
+      "detector": "shared-ipv4",
+      "value": "100.64.0.0",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "adapters/http/egress-client.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "adapters/http/egress-client.test.ts",
+      "detector": "ipv6",
+      "value": "2620:0:2d0:200::10",
+      "reason": "Offline public-class IPv6 egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "adapters/http/fake.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "adapters/http/fake.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "adapters/http/fake.ts",
+      "detector": "ipv6",
+      "value": "2620:0:2d0:200::10",
+      "reason": "Offline public-class IPv6 egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "adapters/http/operations/request.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "adapters/http/placement.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "adapters/http/probe.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "adapters/http/sent-url.wiring.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "apps/cli/src/call-commands.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "apps/cli/src/live-commands.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "apps/cli/src/release-helpers.process.test.ts",
+      "detector": "ipv4",
+      "value": "2.5.4.3",
+      "reason": "ASN.1 object identifier in a synthetic certificate fixture."
+    },
+    {
+      "path": "apps/cli/src/release-run.test.ts",
+      "detector": "address-host",
+      "value": "127.0.0.1.nip.io",
+      "reason": "Synthetic negative parser or shared-address peer-authorization fixture."
+    },
+    {
+      "path": "apps/cli/src/release-run.test.ts",
+      "detector": "ipv4",
+      "value": "128.0.0.1",
+      "reason": "Synthetic negative parser or shared-address peer-authorization fixture."
+    },
+    {
+      "path": "apps/cli/src/secret-commands.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "apps/server/src/app.test.ts",
+      "detector": "shared-ipv4",
+      "value": "100.64.0.0",
+      "reason": "Synthetic negative parser or shared-address peer-authorization fixture."
+    },
+    {
+      "path": "apps/server/src/app.test.ts",
+      "detector": "shared-ipv4",
+      "value": "100.64.0.2",
+      "reason": "Synthetic negative parser or shared-address peer-authorization fixture."
+    },
+    {
+      "path": "apps/server/src/http-request.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "apps/server/src/live-approval.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "apps/server/src/release-mode.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "apps/server/src/secret-routes.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "core/client/http.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "core/domain/release.test.ts",
+      "detector": "shared-ipv4",
+      "value": "100.64.0.7",
+      "reason": "Synthetic negative parser or shared-address peer-authorization fixture."
+    },
+    {
+      "path": "core/domain/secret.test.ts",
+      "detector": "ipv4",
+      "value": "1.2.3.4",
+      "reason": "Synthetic negative parser or shared-address peer-authorization fixture."
+    },
+    {
+      "path": "core/server/config.test.ts",
+      "detector": "shared-ipv4",
+      "value": "100.64.0.0",
+      "reason": "Synthetic negative parser or shared-address peer-authorization fixture."
+    },
+    {
+      "path": "core/server/provider-context.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "core/server/usecases/release-profiles.test.ts",
+      "detector": "shared-ipv4",
+      "value": "100.64.0.7",
+      "reason": "Synthetic negative parser or shared-address peer-authorization fixture."
+    },
+    {
+      "path": "core/server/usecases/secrets.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "docs/secret-pools-decisions.md",
+      "detector": "ipv4",
+      "value": "8.8.8.8",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "docs/secret-pools-decisions.md",
+      "detector": "ipv6",
+      "value": "2002:0808:0808::1",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "docs/secret-release-decisions.md",
+      "detector": "address-host",
+      "value": "127.0.0.1.nip.io",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "docs/secret-release-decisions.md",
+      "detector": "ipv4",
+      "value": "128.0.0.1",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "docs/threat-model.md",
+      "detector": "ipv6",
+      "value": "2000::",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "e2e/agent-guide.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "e2e/self-signed-certificate.ts",
+      "detector": "ipv4",
+      "value": "2.5.29.17",
+      "reason": "ASN.1 object identifier in a synthetic certificate fixture."
+    },
+    {
+      "path": "e2e/self-signed-certificate.ts",
+      "detector": "ipv4",
+      "value": "2.5.29.19",
+      "reason": "ASN.1 object identifier in a synthetic certificate fixture."
+    },
+    {
+      "path": "e2e/self-signed-certificate.ts",
+      "detector": "ipv4",
+      "value": "2.5.4.3",
+      "reason": "ASN.1 object identifier in a synthetic certificate fixture."
+    },
+    {
+      "path": "e2e/v7-a1-update.test.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "ops/k8s/ztab-zk/registry-access.yaml",
+      "detector": "shared-ipv4",
+      "value": "100.64.0.0",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "detector": "registry-host",
+      "reason": "Upstream package deprecation documentation URL.",
+      "value": "eslint.org"
+    },
+    {
+      "path": "scripts/oss-hygiene.test.ts",
+      "detector": "ipv4",
+      "value": "1.2.3.4",
+      "reason": "Synthetic negative parser or shared-address peer-authorization fixture."
+    },
+    {
+      "path": "scripts/smoke-v7-test-cluster.test.ts",
+      "detector": "shared-ipv4",
+      "value": "100.64.0.0",
+      "reason": "Synthetic negative parser or shared-address peer-authorization fixture."
+    },
+    {
+      "path": "scripts/ui-shots.ts",
+      "detector": "ipv4",
+      "pattern": "192\\.0\\.43\\.(?:1[0-9]|2[0-9]|3[0-4])",
+      "reason": "Offline public-class egress fixture; never contacted by these tests."
+    },
+    {
+      "path": "tasks/prd-zero-trust-ai-bridge-v3.md",
+      "detector": "ipv4",
+      "value": "192.0.0.0",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "tasks/prd-zero-trust-ai-bridge-v3.md",
+      "detector": "ipv4",
+      "value": "192.88.99.0",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "tasks/prd-zero-trust-ai-bridge-v3.md",
+      "detector": "ipv6",
+      "value": "2000::",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "tasks/prd-zero-trust-ai-bridge-v3.md",
+      "detector": "ipv6",
+      "value": "2001::",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "tasks/prd-zero-trust-ai-bridge-v3.md",
+      "detector": "ipv6",
+      "value": "2002::",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "tasks/prd-zero-trust-ai-bridge-v3.md",
+      "detector": "ipv6",
+      "value": "3fff::",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "tasks/prd-zero-trust-ai-bridge-v3.md",
+      "detector": "shared-ipv4",
+      "value": "100.64.0.0",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    },
+    {
+      "path": "tasks/prd-zero-trust-ai-bridge-v4.md",
+      "detector": "shared-ipv4",
+      "value": "100.64.0.0",
+      "reason": "Exact address-policy range or boundary vector; not an installation endpoint."
+    }
+  ],
+  "binaryExtensions": [],
+  "registryHosts": [
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "npm.pkg.github.com",
+    "static.crates.io",
+    "files.pythonhosted.org",
+    "pypi.org"
+  ]
+}

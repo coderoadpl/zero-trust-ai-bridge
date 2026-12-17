@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd /app
+unset NODE_OPTIONS NODE_PATH NODE_USE_ENV_PROXY
+exec /usr/local/bin/node --import tsx /app/apps/cli/src/owner-main.ts "$@"

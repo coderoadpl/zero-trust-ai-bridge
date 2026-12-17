@@ -1,0 +1,131 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ztab-v7-images
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: registry-from-v7-builder
+  namespace: ztab-v7-images
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ztab-v7-registry
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ztab-zk
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ztab-v7-build
+      ports:
+        - protocol: TCP
+          port: 5000
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ztab-v7-registry-data
+  namespace: ztab-v7-images
+  labels:
+    app.kubernetes.io/name: ztab-v7-registry
+    app.kubernetes.io/part-of: ztab-zk
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ztab-v7-registry
+  namespace: ztab-v7-images
+  labels:
+    app.kubernetes.io/name: ztab-v7-registry
+    app.kubernetes.io/part-of: ztab-zk
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ztab-v7-registry
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ztab-v7-registry
+        app.kubernetes.io/part-of: ztab-zk
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: test-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: registry
+          image: public.ecr.aws/docker/library/registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
+          env:
+            - name: REGISTRY_STORAGE_DELETE_ENABLED
+              value: "false"
+          ports:
+            - name: registry
+              containerPort: 5000
+          readinessProbe:
+            httpGet:
+              path: /v2/
+              port: registry
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/registry
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ztab-v7-registry-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ztab-v7-registry
+  namespace: ztab-v7-images
+  labels:
+    app.kubernetes.io/name: ztab-v7-registry
+    app.kubernetes.io/part-of: ztab-zk
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: ztab-v7-registry
+  ports:
+    - name: registry
+      port: 5000
+      targetPort: registry
+      nodePort: 30517

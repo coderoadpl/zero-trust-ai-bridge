@@ -1,0 +1,51 @@
+import type { ErrorCode } from '#core/domain/errors.js';
+
+export const HTTP_STATUS_BY_ERROR_CODE = {
+  validation: 400,
+  unauthorized: 401,
+  forbidden: 403,
+  not_found: 404,
+  conflict: 409,
+  internal: 500,
+  constraint_violation: 403,
+  approval_required: 409,
+  approval_invalid: 409,
+  credential_expired: 401,
+  rate_limited: 429,
+  queue_full: 429,
+  provider_error: 502,
+  not_reversible: 409,
+  reauth_required: 409,
+  undo_failed: 500,
+  stale_target: 409,
+  scope_missing: 403,
+  interrupted: 500,
+  uncertain_outcome: 500,
+  preflight_failed: 503,
+  egress_refused: 403
+} satisfies Record<ErrorCode, number>;
+
+export const EXIT_CODE_BY_ERROR_CODE = {
+  validation: 2,
+  unauthorized: 3,
+  forbidden: 4,
+  not_found: 5,
+  conflict: 6,
+  internal: 10,
+  constraint_violation: 20,
+  approval_required: 21,
+  approval_invalid: 22,
+  credential_expired: 23,
+  rate_limited: 24,
+  queue_full: 35,
+  provider_error: 25,
+  not_reversible: 26,
+  reauth_required: 27,
+  undo_failed: 28,
+  stale_target: 29,
+  scope_missing: 30,
+  interrupted: 31,
+  uncertain_outcome: 32,
+  preflight_failed: 33,
+  egress_refused: 34
+} satisfies Record<ErrorCode, number>;

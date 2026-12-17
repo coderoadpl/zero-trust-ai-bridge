@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{{LABEL}}</string>
+  <key>WorkingDirectory</key>
+  <string>{{REPOSITORY_ROOT}}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ZTAB_ENV_FILE</key>
+    <string>{{ENV_FILE}}</string>
+    <key>PATH</key>
+    <string>{{SERVICE_PATH}}</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{PNPM}}</string>
+    <string>run</string>
+    <string>start</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardOutPath</key>
+  <string>{{LOG_DIR}}/{{LABEL}}.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{LOG_DIR}}/{{LABEL}}.err.log</string>
+</dict>
+</plist>

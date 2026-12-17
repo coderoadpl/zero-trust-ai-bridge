@@ -1,0 +1,49 @@
+[Unit]
+Description=ZTAB v7 local TPM custody role
+ConditionPathExists=/dev/tpmrm0
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=ztab-v7-custody
+Group=ztab-v7-custody
+UMask=0077
+StateDirectory=ztab-v7-custody
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ztab-v7-custody
+Environment=ZTAB_V7_CUSTODY_INSTALLATION_ID=@INSTALLATION_ID@
+Environment=ZTAB_V7_CUSTODY_DEVICE_ID=@TPM_DEVICE_ID@
+Environment=TSS2_LOG=all+NONE
+UnsetEnvironment=SSLKEYLOGFILE NODE_OPTIONS OPENSSL_CONF LD_PRELOAD LD_LIBRARY_PATH
+ExecStart=/usr/libexec/ztab-v7-custody
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=/dev/tpmrm0 rw
+PrivateNetwork=yes
+SystemCallFilter=~@network-io @mount @privileged @debug
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+TasksMax=32
+MemoryHigh=192M
+MemoryMax=256M
+MemorySwapMax=0
+CPUQuota=50%
+StandardInput=null
+StandardOutput=null
+StandardError=null
+Restart=on-failure
+RestartSec=5

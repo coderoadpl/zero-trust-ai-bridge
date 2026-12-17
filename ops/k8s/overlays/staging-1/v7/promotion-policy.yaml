@@ -1,0 +1,21 @@
+version: 1
+namespace: zero-trust-ai-bridge
+imageRepository: ghcr.io/coderoadpl/ztab-control-plane-v7-staging
+platform: linux/amd64
+resources:
+  - apiVersion: apps/v1
+    kind: Deployment
+    name: ztab-control-plane-v7
+  - apiVersion: v1
+    kind: Service
+    name: ztab-control-plane-v7
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    name: ztab-v7-staging-data
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    name: ztab-v7-staging-traefik-only
+activationResource:
+  apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  name: ztab-control-plane-v7

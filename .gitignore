@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+data/
+artifacts/
+test-results/
+.env
+.env.*
+!.env.example
+*.log
+*.jsonl
+.DS_Store
+.live-check/
+.claude/

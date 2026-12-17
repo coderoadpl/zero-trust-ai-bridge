@@ -1,0 +1,1 @@
+ALTER TABLE "operation_records" ADD COLUMN "result_preview" jsonb;

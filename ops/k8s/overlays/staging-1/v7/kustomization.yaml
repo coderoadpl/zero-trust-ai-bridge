@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: zero-trust-ai-bridge
+resources:
+  - ../../../bases/control-plane-v7
+  - pvc.yaml
+  - network-policy.yaml
+patches:
+  - path: staging-patch.yaml

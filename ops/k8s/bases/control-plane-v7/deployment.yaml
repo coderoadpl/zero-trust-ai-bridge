@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ztab-control-plane-v7
+  labels: {app.kubernetes.io/name: ztab-control-plane-v7}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: ztab-control-plane-v7}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: ztab-control-plane-v7}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: plane
+          image: invalid://unrendered
+          imagePullPolicy: Always
+          ports:
+            - {name: http, containerPort: 47317, protocol: TCP}
+          readinessProbe:
+            httpGet:
+              path: /v7/health
+              port: http
+              httpHeaders:
+                - {name: Host, value: unrendered.invalid}
+          resources:
+            requests: {cpu: 250m, memory: 384Mi}
+            limits: {cpu: 500m, memory: 640Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}

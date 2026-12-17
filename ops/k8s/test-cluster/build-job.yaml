@@ -1,0 +1,78 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: "{{BUILD_JOB}}"
+  labels:
+    app.kubernetes.io/name: ztab-build
+    app.kubernetes.io/part-of: ztab
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ztab-build
+        app.kubernetes.io/part-of: ztab
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      initContainers:
+        - name: receive-context
+          image: public.ecr.aws/docker/library/busybox:1.37.0-glibc@sha256:42a9ff19af33811ee466b24c66384461d37c32dcc28d1d27d49b8aca816bd5ee
+          command: [sh, -c, "until [ -f /workspace/context.ready ]; do sleep 1; done"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      containers:
+        - name: kaniko
+          image: gcr.io/kaniko-project/executor:v1.23.2@sha256:9e69fd4330ec887829c780f5126dd80edc663df6def362cd22e79bcdf00ac53f
+          args:
+            - --context=tar:///workspace/context.tar.gz
+            - --dockerfile=Dockerfile
+            - --target=runtime
+            - --skip-unused-stages=true
+            - --destination={{PUSH_IMAGE}}
+            - --insecure
+            - --digest-file=/dev/termination-log
+            - --build-arg=APP_COMMIT_SHA={{COMMIT_SHA}}
+            - --build-arg=ZTAB_PUBLIC_BASE_PATH={{BASE_PATH}}
+            - --build-arg=PNPM_MAX_WORKERS=1
+            - --build-arg=npm_config_network_concurrency=4
+            - --image-download-retry=6
+            - --push-retry=3
+            - --snapshot-mode=redo
+            - --compressed-caching=false
+            - --ignore-path=/opt/ztab-pnpm/store
+            - --cleanup
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+              readOnly: true
+      volumes:
+        - name: workspace
+          emptyDir:
+            sizeLimit: 1Gi

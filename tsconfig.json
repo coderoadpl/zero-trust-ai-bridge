@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "checkJs": false,
+    "types": ["node", "vite/client"]
+  },
+  "include": [
+    "core",
+    "broker",
+    "adapters",
+    "apps",
+    "e2e",
+    "e2e-web",
+    "scripts",
+    "*.config.ts",
+    ".dependency-cruiser.cjs",
+    "eslint.config.js",
+    "eslint-plugin-zero-trust-ai-bridge/**/*.js"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

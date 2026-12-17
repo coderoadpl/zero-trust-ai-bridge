@@ -1,0 +1,13 @@
+[Unit]
+Description=Forward intact TLS records to the authorized test-1 port-forward
+Requires=ztab-v7-test-tls.socket
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:9443
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_INET AF_UNIX

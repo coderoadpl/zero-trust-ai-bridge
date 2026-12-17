@@ -1,0 +1,180 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ztab-v7-kit
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.32
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ztab-v7-plane
+  namespace: ztab-v7-kit
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ztab-v7-off-node-shipper
+  namespace: ztab-v7-kit
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ztab-v7-reconciler
+  namespace: ztab-v7-kit
+automountServiceAccountToken: false
+---
+apiVersion: traefik.io/v1alpha1
+kind: TLSOption
+metadata:
+  name: ztab-v7-tls13
+  namespace: ztab-v7-kit
+spec:
+  minVersion: VersionTLS13
+  sniStrict: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ztab-v7-reconciler
+  namespace: ztab-v7-kit
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [ztab-control-plane-v7]
+    verbs: [get, patch, update]
+  - apiGroups: ['']
+    resources: [services]
+    resourceNames: [ztab-control-plane-v7]
+    verbs: [get, patch, update]
+  - apiGroups: ['']
+    resources: [persistentvolumeclaims]
+    resourceNames: [ztab-v7-kit-data]
+    verbs: [get]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    resourceNames: [ztab-control-plane-v7]
+    verbs: [get, patch, update]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    resourceNames: [ztab-v7-default-deny, ztab-v7-kit-traefik-only, ztab-v7-storage-only]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ztab-v7-reconciler
+  namespace: ztab-v7-kit
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ztab-v7-reconciler
+subjects:
+  - kind: ServiceAccount
+    name: ztab-v7-reconciler
+    namespace: ztab-v7-kit
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: ztab-v7-owner
+  namespace: ztab-v7-kit
+spec:
+  suspend: true
+  interval: 15m
+  url: ssh://git@git.example.invalid/owner/ztab-v7-promotions
+  ref: {commit: '0000000000000000000000000000000000000000'}
+  secretRef: {name: ztab-v7-read-only-git}
+  verify:
+    mode: HEAD
+    secretRef: {name: ztab-v7-owner-git-key}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ztab-v7-approved
+  namespace: ztab-v7-kit
+spec:
+  suspend: true
+  sourceRef: {kind: GitRepository, name: ztab-v7-owner}
+  path: ./approved/v7
+  interval: 15m
+  serviceAccountName: ztab-v7-reconciler
+  targetNamespace: ztab-v7-kit
+  prune: false
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ztab-v7-off-node-shipper
+  namespace: ztab-v7-kit
+spec:
+  suspend: true
+  schedule: '0 */6 * * *'
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      parallelism: 1
+      completions: 1
+      backoffLimit: 0
+      activeDeadlineSeconds: 90
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: ztab-v7-off-node-shipper
+        spec:
+          restartPolicy: Never
+          serviceAccountName: ztab-v7-off-node-shipper
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 17417
+            runAsGroup: 17417
+            fsGroup: 17417
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: shipper
+              image: registry.example.invalid/ztab/backup@sha256:2222222222222222222222222222222222222222222222222222222222222222
+              imagePullPolicy: Always
+              command: [node, --import, tsx, /app/scripts/v7-off-node-shipper.ts]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 96Mi
+                limits:
+                  cpu: 500m
+                  memory: 192Mi
+              volumeMounts:
+                - name: published
+                  mountPath: /var/lib/ztab-published
+                  readOnly: true
+                - name: access
+                  mountPath: /run/ztab-shipper
+                  readOnly: true
+          volumes:
+            - name: published
+              persistentVolumeClaim:
+                claimName: ztab-v7-published-archive
+                readOnly: true
+            - name: access
+              secret:
+                secretName: ztab-v7-shipper-access
+                defaultMode: 288
+                items:
+                  - key: config.json
+                    path: config.json

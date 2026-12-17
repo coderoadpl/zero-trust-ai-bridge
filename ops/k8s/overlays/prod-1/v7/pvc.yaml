@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ztab-v7-kit-data
+spec:
+  storageClassName: ztab-v7-retain
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 1Gi}

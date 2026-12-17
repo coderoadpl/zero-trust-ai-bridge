@@ -1,0 +1,16 @@
+{
+  "name": "control-plane-v7",
+  "version": "7.0.0",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#core/*": "./core/*",
+    "#adapters/*": "./adapters/*"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "0.5.8",
+    "@hono/node-server": "2.1.1",
+    "hono": "4.13.8",
+    "zod": "4.6.7"
+  }
+}

@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ztab-v7-kit
+resources:
+  - ../../../bases/control-plane-v7
+  - pvc.yaml
+  - network-policy.yaml
+  - ingress.yaml
+patches:
+  - path: deployment-patch.yaml
