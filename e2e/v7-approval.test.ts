@@ -3317,7 +3317,7 @@ describe('v7 poller effect boundaries', () => {
     try {
       const decision = await approvedRead(f);
       const before = await readHead(f.executor);
-      let elapsed = 1_000;
+      let elapsed = Math.floor(performance.now());
       const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
       const late = (url: string) => {
         if (url === '/v7/inbox/decisions') elapsed += 70_000;
