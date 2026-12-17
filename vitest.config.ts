@@ -35,7 +35,7 @@ const postgresProject: TestProjectInlineConfiguration = {
 
 export default defineConfig({
   test: {
-    maxWorkers: 4,
+    maxWorkers: process.env.CI === 'true' ? 2 : 4,
     coverage: {
       provider: 'v8',
       reporter: ['text', 'text-summary', 'json-summary'],
