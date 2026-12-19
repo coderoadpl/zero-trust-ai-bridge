@@ -25,12 +25,30 @@ spec:
           imagePullPolicy: Always
           ports:
             - {name: http, containerPort: 47317, protocol: TCP}
+          startupProbe:
+            httpGet:
+              path: /v7/health
+              port: http
+              httpHeaders:
+                - {name: Host, value: unrendered.invalid}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 36
           readinessProbe:
             httpGet:
               path: /v7/health
               port: http
               httpHeaders:
                 - {name: Host, value: unrendered.invalid}
+          livenessProbe:
+            httpGet:
+              path: /v7/health
+              port: http
+              httpHeaders:
+                - {name: Host, value: unrendered.invalid}
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
           resources:
             requests: {cpu: 250m, memory: 384Mi}
             limits: {cpu: 500m, memory: 640Mi}

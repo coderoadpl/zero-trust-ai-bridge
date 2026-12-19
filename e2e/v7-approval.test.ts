@@ -2923,7 +2923,7 @@ describe('v7 poller effect boundaries', () => {
     const lock = vi.spyOn(processLock, 'acquireV7ProcessLock').mockImplementation(async (directory) => {
       const acquired = await acquire(directory);
       if (!acquired.ok) return acquired;
-      return ok({ release: async () => {
+      return ok({ marker: acquired.value.marker, release: async () => {
         await acquired.value.release();
         elapsed += 8_001;
       } });

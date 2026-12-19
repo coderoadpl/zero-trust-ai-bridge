@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, open, readdir, statfs } from 'node:fs/promises';
+import { lstat, open, readdir, stat, statfs, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { PGlite } from '@electric-sql/pglite';
@@ -9,7 +9,7 @@ import { parseV7StoredVersion, v7SigningBytes } from '#core/contract/v7-record.t
 import { v7ObjectIdSchema, v7ObjectLimits } from '#core/contract/v7-relay.ts';
 import type { V7ObjectStore } from '#core/server/v7-objects.ts';
 
-import { acquireV7ProcessLock, isV7ProcessLockMarker } from '#adapters/crypto/v7-process-lock.ts';
+import { acquireV7ProcessLock, isV7ProcessLockMarker, type V7ForeignHolderProbe } from '#adapters/crypto/v7-process-lock.ts';
 
 import { v7MailboxDirectory } from './mailbox.ts';
 
@@ -134,18 +134,64 @@ const readBackupRows = (db: PGlite) => db.transaction(async (tx) => {
     .map(({ id, wire }) => ({ id, wire: Uint8Array.from(wire) }));
 });
 
-export const openV7ObjectStore = async (directory: string, identity: readonly [origin: string, tenant: string, signer: string]) => {
+export const v7MarkerLease = { refreshMs: 10_000, staleMs: 60_000 } as const;
+
+type V7MarkerLeaseClock = () => number;
+
+const isMissing = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ENOENT';
+
+const foreignMarkerLeaseProbe = (directory: string, now: V7MarkerLeaseClock): V7ForeignHolderProbe => async (marker) => {
+  try {
+    const { mtimeMs } = await stat(join(directory, marker));
+    return now() - mtimeMs < v7MarkerLease.staleMs;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
+};
+
+const refreshMarkerLease = async (directory: string, marker: string, now: V7MarkerLeaseClock, onLost: (error: unknown) => void) => {
+  const path = join(directory, marker);
+  let held = true;
+  const refresh = async () => {
+    const at = new Date(now());
+    await utimes(path, at, at);
+  };
+  await refresh();
+  const timer = setInterval(() => {
+    refresh().catch((error: unknown) => {
+      if (held) onLost(error);
+    });
+  }, v7MarkerLease.refreshMs);
+  timer.unref();
+  return () => {
+    held = false;
+    clearInterval(timer);
+  };
+};
+
+const crashOnLostLease = (error: unknown) => {
+  queueMicrotask(() => { throw error; });
+};
+
+export const openV7ObjectStore = async (directory: string, identity: readonly [origin: string, tenant: string, signer: string],
+  lease: { now: V7MarkerLeaseClock; onLost: (error: unknown) => void } = { now: Date.now, onLost: crashOnLostLease }) => {
   const openedIdentity = [identity[0], identity[1], identity[2]] as const;
   const databaseFormat = Buffer.from(JSON.stringify(['ztab-control-plane', 7, ...openedIdentity]));
   const info = await lstat(directory);
   if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022) !== 0 || !localFilesystem.has((await statfs(directory)).type)) {
     throw new Error('Invalid v7 volume');
   }
-  const lease = await acquireV7ProcessLock(directory);
-  if (!lease.ok) throw Object.assign(new Error('Ambiguous v7 volume writer'), { code: 'EEXIST' });
-  const { release } = lease.value;
+  const held = await acquireV7ProcessLock(directory, foreignMarkerLeaseProbe(directory, lease.now));
+  if (!held.ok) throw Object.assign(new Error('Ambiguous v7 volume writer'), { code: 'EEXIST' });
+  let stopRefreshing = () => {};
+  const release = async () => {
+    stopRefreshing();
+    await held.value.release();
+  };
   let db: PGlite | undefined;
   try {
+    stopRefreshing = await refreshMarkerLease(directory, held.value.marker, lease.now, lease.onLost);
     const lock = join(directory, lockFile);
     try {
       await writeFormat(lock, lockFormat);

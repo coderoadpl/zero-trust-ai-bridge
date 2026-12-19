@@ -1,6 +1,13 @@
 import { appendFile, readFile } from 'node:fs/promises';
 
-import { anchorContradicted, anchorRegressionMessage, auditAnchorLine, parseLastAuditAnchor } from '#core/contract/index.js';
+import {
+  anchorContradicted,
+  anchorRegressionMessage,
+  auditAnchorLine,
+  corruptAuditAnchorMessage,
+  firstCorruptAuditAnchorLine,
+  parseLastAuditAnchor,
+} from '#core/contract/index.js';
 import type { AuditVerifyHead, LedgerRepositories } from '#core/server/index.js';
 
 interface AnchorFileIo {
@@ -8,14 +15,17 @@ interface AnchorFileIo {
   append: (path: string, line: string) => Promise<void>;
 }
 
+export const readAuditAnchorFile = async (path: string): Promise<string> => {
+  try {
+    return await readFile(path, 'utf8');
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return '';
+    throw cause;
+  }
+};
+
 const nodeAnchorFileIo: AnchorFileIo = {
-  read: async (path) => {
-    try {
-      return await readFile(path, 'utf8');
-    } catch {
-      return '';
-    }
-  },
+  read: readAuditAnchorFile,
   append: (path, line) => appendFile(path, line),
 };
 
@@ -27,7 +37,10 @@ export const assertAuditAnchorHolds = async (
   io: Pick<AnchorFileIo, 'read'> = nodeAnchorFileIo,
 ): Promise<void> => {
   if (path === undefined) return;
-  const anchor = parseLastAuditAnchor(await io.read(path));
+  const contents = await io.read(path);
+  const corrupt = firstCorruptAuditAnchorLine(contents);
+  if (corrupt !== null) throw new Error(corruptAuditAnchorMessage(corrupt));
+  const anchor = parseLastAuditAnchor(contents);
   if (anchor !== null && anchor.seq > 0) {
     const anchored = await deps.auditEvents.findBySeq(anchor.seq);
     if (anchorContradicted(anchor, { ...deps.auditHead, hashAtSeq: anchored?.hash ?? null })) {

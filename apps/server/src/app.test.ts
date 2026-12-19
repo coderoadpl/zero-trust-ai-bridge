@@ -4342,7 +4342,7 @@ const recordingGlobalRateLimits = (): GlobalRateLimitPort & { calls: { bucket: s
 };
 
 describe('shared global request limiter', () => {
-  it('never spends the exhausted agent bucket on liveness and still limits readiness', async () => {
+  it('never spends the exhausted agent bucket on liveness or readiness probes', async () => {
     const consume = vi.fn<GlobalRateLimitPort['consume']>()
       .mockResolvedValueOnce(ok(undefined))
       .mockResolvedValue(err(rateLimited('Global request rate limit exceeded')));
@@ -4351,9 +4351,9 @@ describe('shared global request limiter', () => {
     expect((await app.request('/api/health')).status).toBe(200);
     expect((await app.request('/api/health/live')).status).toBe(200);
     expect(consume).toHaveBeenCalledTimes(1);
-    expect((await app.request('/api/health/ready')).status).toBe(429);
+    expect((await app.request('/api/health/ready')).status).toBe(200);
     expect((await app.request('/api/registry/operations')).status).toBe(429);
-    expect(consume).toHaveBeenCalledTimes(3);
+    expect(consume).toHaveBeenCalledTimes(2);
   });
   it('does not spend the global bucket on forbidden browser-source requests', async () => {
     const globalRateLimits = recordingGlobalRateLimits();
@@ -4484,7 +4484,8 @@ describe('shared global request limiter', () => {
       await db.execute(sql`drop table rate_limit_counters`);
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
-      const response = await app.request('/api/health/ready');
+      expect((await app.request('/api/health/ready')).status).toBe(200);
+      const response = await app.request('/api/registry/operations');
 
       expect(response.status).toBe(429);
       await expect(response.json()).resolves.toMatchObject({
@@ -4495,6 +4496,81 @@ describe('shared global request limiter', () => {
       stderr.mockRestore();
     });
   }, 30_000);
+
+  it('keeps liveness and readiness probes answering after an unauthenticated flood exhausts the global bucket', async () => {
+    await withLedgerDb(async (db) => {
+      const time = steppedClock('2026-09-22T08:00:10.000Z');
+      const app = buildApp({ ...deps, clock: time.clock, globalRateLimits: db.globalRateLimits, globalRequestsPerMinute: 3 });
+
+      expect(await statusesOf(app, 5)).toEqual([200, 200, 200, 429, 429]);
+      expect((await app.request('/api/registry/operations', { headers: { authorization: `Bearer ${token}` } })).status).toBe(429);
+      for (let index = 0; index < 10; index += 1) {
+        time.at(`2026-09-22T08:00:${String(11 + index)}.000Z`);
+        const ready = await app.request('/api/health/ready');
+        expect(ready.status).toBe(200);
+        await expect(ready.json()).resolves.toMatchObject({ ok: true, data: { status: 'ok', database: 'up' } });
+        expect((await app.request('/api/health/live')).status).toBe(200);
+      }
+      expect((await app.request('/api/health')).status).toBe(429);
+    });
+  }, 30_000);
+
+  it('never charges probes to the global bucket', async () => {
+    const globalRateLimits = recordingGlobalRateLimits();
+    const app = buildApp({ ...deps, globalRateLimits, globalRequestsPerMinute: 1 });
+
+    for (let index = 0; index < 5; index += 1) {
+      expect((await app.request('/api/health/ready')).status).toBe(200);
+      expect((await app.request('/api/health/live')).status).toBe(200);
+    }
+    expect((await app.request('/api/health/ready', { method: 'POST' })).status).not.toBe(200);
+
+    expect(globalRateLimits.calls).toEqual([{ bucket: 'global_requests_per_minute', limit: 1 }]);
+  });
+
+  it('bounds database pings from a readiness flood to one per second and shares an in-flight ping', async () => {
+    const time = steppedClock('2026-09-22T08:00:10.000Z');
+    let pings = 0;
+    let settle: (up: boolean) => void = () => undefined;
+    const app = buildApp({
+      ...deps,
+      clock: time.clock,
+      health: {
+        pingDatabase: () => {
+          pings += 1;
+          return new Promise<boolean>((resolve) => {
+            settle = resolve;
+          });
+        },
+      },
+    });
+
+    const concurrent = Array.from({ length: 20 }, async () => app.request('/api/health/ready'));
+    await vi.waitFor(() => {
+      expect(pings).toBe(1);
+    });
+    settle(true);
+    expect((await Promise.all(concurrent)).map(({ status }) => status)).toEqual(Array(20).fill(200));
+    time.at('2026-09-22T08:00:10.999Z');
+    expect((await app.request('/api/health/ready')).status).toBe(200);
+    expect(pings).toBe(1);
+
+    time.at('2026-09-22T08:00:11.000Z');
+    const down = Promise.resolve(app.request('/api/health/ready'));
+    await vi.waitFor(() => {
+      expect(pings).toBe(2);
+    });
+    settle(false);
+    expect((await down).status).toBe(500);
+
+    time.at('2026-09-22T08:00:09.000Z');
+    const recovered = Promise.resolve(app.request('/api/health/ready'));
+    await vi.waitFor(() => {
+      expect(pings).toBe(3);
+    });
+    settle(true);
+    expect((await recovered).status).toBe(200);
+  });
 
   it('counts only verified owner requests in the owner bucket and everything else in the global bucket', async () => {
     const globalRateLimits = recordingGlobalRateLimits();

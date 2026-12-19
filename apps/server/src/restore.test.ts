@@ -643,6 +643,11 @@ describe('offline restore', () => {
       error: { code: 'internal' },
     });
 
+    await writeFile(anchorFile, `${auditAnchorLine({ seq: 0, hash: 'genesis' })}{"seq":\n`, { mode: 0o600 });
+    const torn = await restore({ env: raw, argv: ['--from', backup.directory] });
+    expect(torn).toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(torn.ok ? '' : torn.error.message).toMatch(/^audit anchor line 2 is neither an anchor nor a restore marker/u);
+
     await writeFile(anchorFile, auditAnchorLine(backup.manifest.auditHead), { mode: 0o600 });
     const occupiedPreRestore = `${dataDir}.pre-restore-2026-09-22T08:09:00.000Z`;
     await mkdir(occupiedPreRestore, { mode: 0o700 });

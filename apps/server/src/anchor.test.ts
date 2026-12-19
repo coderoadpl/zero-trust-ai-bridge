@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -60,12 +60,35 @@ describe('syncAuditAnchor', () => {
     expect(file.read()).toBe('');
   });
 
-  it('appends the current head when the anchor file is empty or unparsable', async () => {
-    const file = fileIo('not json\n');
+  it('initialises an empty anchor file with the current head', async () => {
+    const file = fileIo('');
 
     await syncAuditAnchor(deps({ seq: 3, hash: 'c' }, [event(3, 'c')]), 'anchor.jsonl', file.io);
 
-    expect(file.read()).toBe('not json\n{"seq":3,"hash":"c"}\n');
+    expect(file.read()).toBe('{"seq":3,"hash":"c"}\n');
+  });
+
+  it.each([
+    ['garbage', 'not json\n'],
+    ['a foreign JSON record', '{"seq":"two","hash":"b"}\n'],
+    ['a corrupted line after a valid anchor', '{"seq":2,"hash":"b"}\n{"seq":3,"ha\n'],
+    ['a torn trailing append', '{"seq":2,"hash":"b"}\n{"seq":3,"ha'],
+  ])('fails boot closed on %s without appending', async (_case, contents) => {
+    const file = fileIo(contents);
+
+    await expect(syncAuditAnchor(deps({ seq: 3, hash: 'c' }, [event(2, 'b'), event(3, 'c')]), 'anchor.jsonl', file.io)).rejects.toThrow(
+      /^audit anchor line \d+ is neither an anchor nor a restore marker/u,
+    );
+    expect(file.read()).toBe(contents);
+  });
+
+  it('fails boot closed when the anchor file cannot be read', async () => {
+    const denied = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    const appended: string[] = [];
+    const io = { read: () => Promise.reject(denied), append: (_path: string, line: string) => Promise.resolve(void appended.push(line)) };
+
+    await expect(syncAuditAnchor(deps({ seq: 3, hash: 'c' }, [event(3, 'c')]), 'anchor.jsonl', io)).rejects.toBe(denied);
+    expect(appended).toEqual([]);
   });
 
   it('appends the current head when the anchored event still matches', async () => {
@@ -109,6 +132,26 @@ describe('syncAuditAnchor', () => {
       await expect(syncAuditAnchor(deps({ seq: 2, hash: 'b' }, [event(2, 'b')]), path)).rejects.toThrow(
         'audit chain head regressed',
       );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('initialises a missing anchor file and refuses an unreadable one through the default node adapter', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ztab-anchor-'));
+    try {
+      const missing = join(dir, 'missing.anchor');
+      await syncAuditAnchor(deps({ seq: 1, hash: 'a' }, [event(1, 'a')]), missing);
+      await expect(readFile(missing, 'utf8')).resolves.toBe('{"seq":1,"hash":"a"}\n');
+
+      const directory = join(dir, 'directory.anchor');
+      await mkdir(directory);
+      await expect(syncAuditAnchor(deps({ seq: 1, hash: 'a' }, [event(1, 'a')]), directory)).rejects.toMatchObject({ code: 'EISDIR' });
+
+      const corrupted = join(dir, 'corrupted.anchor');
+      await writeFile(corrupted, '\u0000\u0000\n');
+      await expect(syncAuditAnchor(deps({ seq: 1, hash: 'a' }, [event(1, 'a')]), corrupted)).rejects.toThrow('audit anchor line 1');
+      await expect(readFile(corrupted, 'utf8')).resolves.toBe('\u0000\u0000\n');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
