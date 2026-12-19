@@ -206,9 +206,12 @@ const writeOverlay = async (directory: string, files: readonly OverlayFile[]): P
   for (const file of files) await writeFile(join(directory, file.name), file.text, { mode: 0o600, flag: 'wx' });
 };
 
+export const renderedImages = (output: string): string[] =>
+  [...output.matchAll(/^\s*(?:-\s+)?image:\s*(\S+)\s*$/gmu)].flatMap((match) => (match[1] === undefined ? [] : [match[1]]));
+
 const kubectlRender = (kubectl: string, directory: string, imageReference: string): string => {
   const output = run(kubectl, ['kustomize', directory], directory);
-  const images = [...output.matchAll(/^\s+image:\s*(\S+)\s*$/gmu)].map((match) => match[1]);
+  const images = renderedImages(output);
   if (images.length === 0 || !images.every((image) => image === imageReference)) {
     throw new Prod1Failure('kubectl kustomize rendered an image other than the pinned digest');
   }

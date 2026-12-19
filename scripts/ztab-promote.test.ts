@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { overlayPath, zeroDigest } from './prod-1/manifest-policy.js';
-import { planPromotion, provenanceFormat, provenanceNamespace } from './ztab-promote.js';
+import { planPromotion, provenanceFormat, provenanceNamespace, renderedImages } from './ztab-promote.js';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const digest = `sha256:${'d'.repeat(64)}`;
@@ -186,6 +186,12 @@ describe('ztab-promote', () => {
     await writeFile(path, (await readFile(path, 'utf8')).replace('runAsNonRoot: true', 'runAsNonRoot: false'));
     git('commit', '--quiet', '-am', 'root');
     await expect(promote(git('rev-parse', 'HEAD'), digest)).rejects.toThrow(/non-root/u);
+  });
+
+  it('reads every rendered image line, including YAML list items', () => {
+    const output = ['containers:', '- image: registry.example.com/a@sha256:1', '  name: list-item', '  - image: registry.example.com/b@sha256:2', '    image: registry.example.com/c@sha256:3', 'image: top'].join('\n');
+    expect(renderedImages(output)).toEqual(['registry.example.com/a@sha256:1', 'registry.example.com/b@sha256:2', 'registry.example.com/c@sha256:3', 'top']);
+    expect(renderedImages('imagePullPolicy: IfNotPresent\n# image: commented\n')).toEqual([]);
   });
 
   it.skipIf(!kubectlAvailable)('cross-checks the promoted render with kubectl kustomize', async () => {

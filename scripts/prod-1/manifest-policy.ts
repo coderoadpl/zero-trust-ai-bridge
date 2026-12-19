@@ -21,7 +21,12 @@ const imageRepositoryPattern = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\.[a-z0-9-]+)*(?
 const secretLikeKey = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/u;
 const configMapName = 'ztab-server-config';
 const serverEnvSecret = 'ztab-server-env';
-const providerAdapterKeys = ['ZTAB_GMAIL_ADAPTER', 'ZTAB_DRIVE_ADAPTER', 'ZTAB_HTTP_ADAPTER'] as const;
+const providerAdapterKeys: readonly string[] = ['ZTAB_GMAIL_ADAPTER', 'ZTAB_DRIVE_ADAPTER', 'ZTAB_HTTP_ADAPTER'];
+const pinnedServerSettings: ReadonlyMap<string, string> = new Map([
+  ['ZTAB_RELEASE_ENABLED', 'false'],
+  ['ZTAB_OWNER_ALLOW_REMOTE', 'false'],
+  ['ZTAB_DB_DRIVER', 'pglite'],
+]);
 const providerCustodyKey = /^(?:GOOGLE_|ZTAB_FAKE_)|_ADAPTER$|^ZTAB_BROKER_URL$/u;
 const brokerOriginPattern = /^http:\/\/ztab-broker\.ztab-broker\.svc\.cluster\.local:[0-9]{1,5}$/u;
 const appLabel = 'app.kubernetes.io/name';
@@ -31,10 +36,42 @@ const allowedEgressPeers: Readonly<Record<string, readonly string[]>> = {
   'ztab-server': [filteringDns, 'ztab-broker/ztab-broker'],
   'ztab-off-node-backup': [filteringDns, 'ztab-egress/ztab-egress-proxy'],
 };
-const allowedSecretReaders: Readonly<Record<string, readonly string[]>> = {
-  'ztab-server': [serverEnvSecret],
-  'ztab-off-node-backup': ['ztab-off-node-backup'],
+
+interface WorkloadIdentity {
+  kind: string;
+  name: string;
+  serviceAccountName: string;
+  app: string;
+  secrets: readonly string[];
+  configMaps: readonly string[];
+  serverEnv: boolean;
+}
+
+const serverWorkload: WorkloadIdentity = {
+  kind: 'Deployment',
+  name: 'ztab-server',
+  serviceAccountName: 'ztab-server',
+  app: 'ztab-server',
+  secrets: [serverEnvSecret],
+  configMaps: [configMapName],
+  serverEnv: true,
 };
+const backupWorkload: WorkloadIdentity = {
+  kind: 'CronJob',
+  name: 'ztab-off-node-backup',
+  serviceAccountName: 'ztab-off-node-backup',
+  app: 'ztab-off-node-backup',
+  secrets: ['ztab-off-node-backup'],
+  configMaps: [],
+  serverEnv: false,
+};
+const workloadInventory: readonly WorkloadIdentity[] = [serverWorkload, backupWorkload];
+const unlistedGrant: Pick<WorkloadIdentity, 'secrets' | 'configMaps' | 'serverEnv'> = { secrets: [], configMaps: [], serverEnv: false };
+
+const envFromKeys = new Set(['prefix', 'secretRef', 'configMapRef']);
+const valueFromKeys = new Set(['secretKeyRef', 'configMapKeyRef', 'fieldRef', 'resourceFieldRef']);
+const volumeKeys = new Set(['name', 'persistentVolumeClaim', 'emptyDir', 'secret', 'configMap', 'projected']);
+const projectedSourceKeys = new Set(['secret', 'configMap', 'downwardAPI']);
 
 export interface OverlayFile {
   name: string;
@@ -84,12 +121,23 @@ const resourceSchema = z.looseObject({
   }),
 });
 
+const namedRefSchema = z.looseObject({ name: z.string().optional() });
+const keyRefSchema = z.looseObject({ name: z.string().optional(), key: z.string() });
+
 const containerSchema = z.looseObject({
   name: z.string(),
   image: z.string(),
-  env: z.array(z.looseObject({ name: z.string() })).optional(),
+  env: z
+    .array(
+      z.looseObject({
+        name: z.string(),
+        value: z.string().optional(),
+        valueFrom: z.looseObject({ secretKeyRef: keyRefSchema.optional(), configMapKeyRef: keyRefSchema.optional() }).optional(),
+      }),
+    )
+    .optional(),
   envFrom: z
-    .array(z.looseObject({ secretRef: z.looseObject({ name: z.string() }).optional(), configMapRef: z.looseObject({ name: z.string() }).optional() }))
+    .array(z.looseObject({ prefix: z.string().optional(), secretRef: namedRefSchema.optional(), configMapRef: namedRefSchema.optional() }))
     .optional(),
   securityContext: z
     .looseObject({
@@ -104,6 +152,8 @@ const containerSchema = z.looseObject({
 });
 
 const podSpecSchema = z.looseObject({
+  serviceAccountName: z.string().optional(),
+  serviceAccount: z.string().optional(),
   automountServiceAccountToken: z.boolean().optional(),
   dnsPolicy: z.string().optional(),
   dnsConfig: z.looseObject({ nameservers: z.array(z.string()).optional() }).optional(),
@@ -121,13 +171,20 @@ const podSpecSchema = z.looseObject({
     .optional(),
   containers: z.array(containerSchema).min(1),
   initContainers: z.array(containerSchema).optional(),
+  ephemeralContainers: z.array(containerSchema).optional(),
   volumes: z
     .array(
       z.looseObject({
         name: z.string(),
         hostPath: z.unknown().optional(),
         secret: z.looseObject({ secretName: z.string().optional(), defaultMode: z.number().optional() }).optional(),
-        projected: z.looseObject({ defaultMode: z.number().optional() }).optional(),
+        configMap: namedRefSchema.optional(),
+        projected: z
+          .looseObject({
+            defaultMode: z.number().optional(),
+            sources: z.array(z.looseObject({ secret: namedRefSchema.optional(), configMap: namedRefSchema.optional() })).optional(),
+          })
+          .optional(),
       }),
     )
     .optional(),
@@ -173,7 +230,7 @@ const externalSecretSchema = z.looseObject({
   spec: z.looseObject({ data: z.array(z.looseObject({ secretKey: z.string() })) }),
 });
 
-const configMapSchema = z.looseObject({ data: z.record(z.string(), z.string()) });
+const configMapSchema = z.looseObject({ data: z.record(z.string(), z.string()).optional(), binaryData: z.unknown().optional() });
 
 const workloadKinds = new Set(['Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob', 'Pod', 'ReplicaSet']);
 const clusterScopedKinds = new Set(['Namespace', 'ClusterRole', 'ClusterRoleBinding', 'StorageClass', 'PersistentVolume']);
@@ -212,7 +269,7 @@ const rawPodSpec = (kind: string, document: unknown): unknown => {
 const podSpecOf = (kind: string, document: unknown): PodSpec | null =>
   workloadKinds.has(kind) ? podSpecSchema.parse(rawPodSpec(kind, document)) : null;
 
-const containersOf = (spec: PodSpec) => [...(spec.initContainers ?? []), ...spec.containers];
+const containersOf = (spec: PodSpec) => [...(spec.initContainers ?? []), ...spec.containers, ...(spec.ephemeralContainers ?? [])];
 
 const podLabelsSchema = z.looseObject({ metadata: z.looseObject({ labels: z.record(z.string(), z.string()).optional() }).optional() });
 
@@ -243,7 +300,7 @@ export const renderOverlay = (files: readonly OverlayFile[]): RenderedOverlay =>
     copy.metadata.annotations = { ...resource.metadata.annotations, ...kustomization.commonAnnotations };
     const raw = workloadKinds.has(resource.kind) ? rawPodSpec(resource.kind, copy) : null;
     if (isRecord(raw)) {
-      for (const container of [raw.initContainers, raw.containers].flatMap((list): unknown[] => (Array.isArray(list) ? list : []))) {
+      for (const container of [raw.initContainers, raw.containers, raw.ephemeralContainers].flatMap((list): unknown[] => (Array.isArray(list) ? list : []))) {
         if (isRecord(container) && container.image === image.name) container.image = imageReference;
       }
     }
@@ -308,26 +365,127 @@ const exactLabel = (selector: z.output<typeof labelSelectorSchema> | undefined, 
   return labels[label] ?? null;
 };
 
-const secretReferences = (spec: PodSpec): string[] => [
-  ...containersOf(spec).flatMap((container) => (container.envFrom ?? []).flatMap((source) => (source.secretRef === undefined ? [] : [source.secretRef.name]))),
-  ...(spec.volumes ?? []).flatMap((volume) => {
-    if (volume.projected !== undefined) return ['<projected>'];
-    return volume.secret === undefined ? [] : [volume.secret.secretName ?? '<unnamed>'];
-  }),
+type Container = z.output<typeof containerSchema>;
+type ConfigMaps = ReadonlyMap<string, Readonly<Record<string, string>>>;
+
+interface PodReferences {
+  secrets: string[];
+  configMaps: string[];
+  unsupported: string[];
+}
+
+const unnamed = '<unnamed>';
+
+const podReferences = (spec: PodSpec): PodReferences => {
+  const references: PodReferences = { secrets: [], configMaps: [], unsupported: [] };
+  const unsupported = (keys: readonly string[], allowed: ReadonlySet<string>, at: string): void => {
+    references.unsupported.push(...keys.filter((key) => !allowed.has(key)).map((key) => `${at} ${key}`));
+  };
+  for (const container of containersOf(spec)) {
+    for (const source of container.envFrom ?? []) {
+      if (source.secretRef !== undefined) references.secrets.push(source.secretRef.name ?? unnamed);
+      if (source.configMapRef !== undefined) references.configMaps.push(source.configMapRef.name ?? unnamed);
+      unsupported(Object.keys(source), envFromKeys, `container ${container.name} envFrom`);
+    }
+    for (const entry of container.env ?? []) {
+      if (entry.valueFrom === undefined) continue;
+      if (entry.valueFrom.secretKeyRef !== undefined) references.secrets.push(entry.valueFrom.secretKeyRef.name ?? unnamed);
+      if (entry.valueFrom.configMapKeyRef !== undefined) references.configMaps.push(entry.valueFrom.configMapKeyRef.name ?? unnamed);
+      unsupported(Object.keys(entry.valueFrom), valueFromKeys, `container ${container.name} env ${entry.name} valueFrom`);
+    }
+  }
+  for (const volume of spec.volumes ?? []) {
+    unsupported(Object.keys(volume), volumeKeys, `volume ${volume.name}`);
+    if (volume.secret !== undefined) references.secrets.push(volume.secret.secretName ?? unnamed);
+    if (volume.configMap !== undefined) references.configMaps.push(volume.configMap.name ?? unnamed);
+    for (const source of volume.projected?.sources ?? []) {
+      if (source.secret !== undefined) references.secrets.push(source.secret.name ?? unnamed);
+      if (source.configMap !== undefined) references.configMaps.push(source.configMap.name ?? unnamed);
+      unsupported(Object.keys(source), projectedSourceKeys, `volume ${volume.name} projected source`);
+    }
+  }
+  return references;
+};
+
+const effectiveEnv = (container: Container, configMaps: ConfigMaps): Record<string, string> => {
+  const env: Record<string, string> = {};
+  for (const source of container.envFrom ?? []) {
+    const data = source.configMapRef === undefined ? {} : (configMaps.get(source.configMapRef.name ?? unnamed) ?? {});
+    for (const [key, value] of Object.entries(data)) env[`${source.prefix ?? ''}${key}`] = value;
+  }
+  for (const entry of container.env ?? []) {
+    const ref = entry.valueFrom?.configMapKeyRef;
+    const value = entry.value ?? (ref === undefined ? undefined : configMaps.get(ref.name ?? unnamed)?.[ref.key]);
+    if (value !== undefined) env[entry.name] = value;
+  }
+  return env;
+};
+
+const configKeyViolations = (source: string, data: Readonly<Record<string, string>>): PolicyViolation[] => {
+  const violations: PolicyViolation[] = [];
+  const add = (rule: string, detail: string): void => {
+    violations.push({ rule, detail: `${source}: ${detail}` });
+  };
+  for (const [key, value] of Object.entries(data)) {
+    const pinned = pinnedServerSettings.get(key);
+    if (pinned !== undefined && value !== pinned) add('server-config', `${key} must be ${pinned}`);
+    if (key === 'ZTAB_WS_AGENT_AUTH') add('server-config', 'ZTAB_WS_AGENT_AUTH is test-only');
+    if (key.startsWith('GOOGLE_') || key.startsWith('ZTAB_FAKE_')) add('custody', `${key} is forbidden on the server`);
+    if (secretLikeKey.test(key)) add('no-secret-objects', `${key} belongs in the secret contract`);
+    if (providerAdapterKeys.includes(key) && value !== 'fake') {
+      add('custody', `${key} must be fake: ZTAB holds no provider token and calls providers only through the broker`);
+    }
+    if (key === 'ZTAB_BROKER_URL' && !brokerOriginPattern.test(value)) add('custody', 'ZTAB_BROKER_URL must be the in-cluster ztab-broker service origin');
+  }
+  return violations;
+};
+
+const serverSettingsViolations = (source: string, data: Readonly<Record<string, string>>): PolicyViolation[] => [
+  ...configKeyViolations(source, data),
+  ...[...pinnedServerSettings.keys()].filter((key) => data[key] === undefined).map((key) => ({ rule: 'server-config', detail: `${source}: ${key} is required` })),
+  ...[...providerAdapterKeys, 'ZTAB_BROKER_URL'].filter((key) => data[key] === undefined).map((key) => ({ rule: 'custody', detail: `${source}: ${key} is required` })),
 ];
 
-const validateCustody = (name: string, app: string, spec: PodSpec): PolicyViolation[] => {
+const identityOf = (kind: string, name: string): WorkloadIdentity | undefined =>
+  workloadInventory.find((identity) => identity.kind === kind && identity.name === name);
+
+const validateIdentity = (name: string, identity: WorkloadIdentity | undefined, app: string, spec: PodSpec): PolicyViolation[] => {
+  if (identity === undefined) return [{ rule: 'workload-inventory', detail: `${name} is not in the allowed workload inventory` }];
   const violations: PolicyViolation[] = [];
-  const allowed = new Set(allowedSecretReaders[app] ?? []);
-  for (const secret of secretReferences(spec)) {
-    if (!allowed.has(secret)) violations.push({ rule: 'secret-readers', detail: `${name}: may not read Secret ${secret}` });
+  if (spec.serviceAccountName !== identity.serviceAccountName || (spec.serviceAccount ?? identity.serviceAccountName) !== identity.serviceAccountName) {
+    violations.push({ rule: 'workload-inventory', detail: `${name}: serviceAccountName must be ${identity.serviceAccountName}` });
+  }
+  if (app !== identity.app) violations.push({ rule: 'workload-inventory', detail: `${name}: pod ${appLabel} must be ${identity.app}` });
+  return violations;
+};
+
+const validateCustody = (name: string, identity: WorkloadIdentity | undefined, spec: PodSpec, configMaps: ConfigMaps): PolicyViolation[] => {
+  const violations: PolicyViolation[] = [];
+  const grant = identity ?? unlistedGrant;
+  const references = podReferences(spec);
+  const allowedSecrets = new Set(grant.secrets);
+  for (const secret of references.secrets) {
+    if (!allowedSecrets.has(secret)) violations.push({ rule: 'secret-readers', detail: `${name}: may not read Secret ${secret}` });
+  }
+  for (const form of references.unsupported) {
+    violations.push({ rule: 'reference-forms', detail: `${name}: ${form} is not a recognised reference form` });
+  }
+  const allowedConfigMaps = new Set(grant.configMaps);
+  for (const configMap of references.configMaps) {
+    if (!configMaps.has(configMap)) violations.push({ rule: 'config-refs', detail: `${name}: references unknown ConfigMap ${configMap}` });
+    if (!allowedConfigMaps.has(configMap)) violations.push({ rule: 'config-refs', detail: `${name}: may not read ConfigMap ${configMap}` });
   }
   for (const container of containersOf(spec)) {
+    const at = `${name} container ${container.name}`;
     for (const entry of container.env ?? []) {
-      if (providerCustodyKey.test(entry.name)) {
-        violations.push({ rule: 'custody', detail: `${name}: container ${container.name} may not override ${entry.name}` });
+      if (providerCustodyKey.test(entry.name)) violations.push({ rule: 'custody', detail: `${at} may not override ${entry.name}` });
+      const ref = entry.valueFrom?.configMapKeyRef;
+      if (ref !== undefined && configMaps.get(ref.name ?? unnamed)?.[ref.key] === undefined) {
+        violations.push({ rule: 'config-refs', detail: `${at}: env ${entry.name} references a missing ConfigMap key` });
       }
     }
+    const env = effectiveEnv(container, configMaps);
+    violations.push(...(grant.serverEnv ? serverSettingsViolations(at, env) : configKeyViolations(at, env)));
   }
   if (spec.dnsPolicy !== 'None' || (spec.dnsConfig?.nameservers ?? []).length === 0) {
     violations.push({ rule: 'filtering-dns', detail: `${name}: pod must resolve only through the filtering DNS (dnsPolicy None)` });
@@ -399,26 +557,6 @@ const validateEgress = (name: string, document: unknown): PolicyViolation[] => {
   return violations;
 };
 
-const validateServerConfig = (document: unknown): PolicyViolation[] => {
-  const violations: PolicyViolation[] = [];
-  const data = configMapSchema.parse(document).data;
-  if (data.ZTAB_RELEASE_ENABLED !== 'false') violations.push({ rule: 'server-config', detail: 'ZTAB_RELEASE_ENABLED must be false' });
-  if (data.ZTAB_OWNER_ALLOW_REMOTE !== 'false') violations.push({ rule: 'server-config', detail: 'ZTAB_OWNER_ALLOW_REMOTE must be false' });
-  if (data.ZTAB_DB_DRIVER !== 'pglite') violations.push({ rule: 'server-config', detail: 'ZTAB_DB_DRIVER must be pglite' });
-  for (const key of providerAdapterKeys) {
-    if (data[key] !== 'fake') violations.push({ rule: 'custody', detail: `${key} must be fake: ZTAB holds no provider token and calls providers only through the broker` });
-  }
-  if (!brokerOriginPattern.test(data.ZTAB_BROKER_URL ?? '')) {
-    violations.push({ rule: 'custody', detail: 'ZTAB_BROKER_URL must be the in-cluster ztab-broker service origin' });
-  }
-  for (const key of Object.keys(data)) {
-    if (key === 'ZTAB_WS_AGENT_AUTH') violations.push({ rule: 'server-config', detail: 'ZTAB_WS_AGENT_AUTH is test-only' });
-    if (key.startsWith('GOOGLE_') || key.startsWith('ZTAB_FAKE_')) violations.push({ rule: 'custody', detail: `${key} is forbidden on the server` });
-    if (secretLikeKey.test(key)) violations.push({ rule: 'no-secret-objects', detail: `${key} belongs in the secret contract` });
-  }
-  return violations;
-};
-
 const validateSecretContract = (files: readonly OverlayFile[]): PolicyViolation[] => {
   const file = files.find((candidate) => candidate.name === secretContractFile);
   if (file === undefined) return [{ rule: 'custody', detail: `${secretContractFile} is required` }];
@@ -434,9 +572,14 @@ const validateSecretContract = (files: readonly OverlayFile[]): PolicyViolation[
 const validateDocuments = (rendered: RenderedOverlay): PolicyViolation[] => {
   const violations: PolicyViolation[] = [];
   const resources = rendered.documents.map((document) => ({ document, resource: resourceSchema.parse(document) }));
+  const configMaps: ConfigMaps = new Map(
+    resources
+      .filter(({ resource }) => resource.kind === 'ConfigMap')
+      .map(({ document, resource }) => [resource.metadata.name, configMapSchema.parse(document).data ?? {}] as const),
+  );
+  const seenWorkloads = new Map<WorkloadIdentity, number>();
   let defaultDeny = false;
   let restrictedNamespace = false;
-  let serverConfig = false;
   for (const { document, resource } of resources) {
     const name = `${resource.kind}/${resource.metadata.name}`;
     if (resource.kind === 'Secret') violations.push({ rule: 'no-secret-objects', detail: `${name} must come from the secret contract` });
@@ -448,19 +591,28 @@ const validateDocuments = (rendered: RenderedOverlay): PolicyViolation[] => {
       if (isDefaultDeny(document)) defaultDeny = true;
       violations.push(...validateEgress(name, document));
     }
-    if (resource.kind === 'ConfigMap' && resource.metadata.name === configMapName) {
-      serverConfig = true;
-      violations.push(...validateServerConfig(document));
+    if (resource.kind === 'ConfigMap') {
+      const configMap = configMapSchema.parse(document);
+      if (configMap.binaryData !== undefined) violations.push({ rule: 'no-secret-objects', detail: `${name}: binaryData is forbidden` });
+      const data = configMap.data ?? {};
+      violations.push(...(resource.metadata.name === configMapName ? serverSettingsViolations(name, data) : configKeyViolations(name, data)));
     }
     const spec = podSpecOf(resource.kind, document);
     if (spec !== null) {
+      const identity = identityOf(resource.kind, resource.metadata.name);
+      if (identity !== undefined) seenWorkloads.set(identity, (seenWorkloads.get(identity) ?? 0) + 1);
       violations.push(...validatePodSpec(name, spec, rendered.imageReference));
-      violations.push(...validateCustody(name, podAppOf(resource.kind, document), spec));
+      violations.push(...validateIdentity(name, identity, podAppOf(resource.kind, document), spec));
+      violations.push(...validateCustody(name, identity, spec, configMaps));
     }
+  }
+  for (const identity of workloadInventory) {
+    const count = seenWorkloads.get(identity) ?? 0;
+    if (count !== 1) violations.push({ rule: 'workload-inventory', detail: `${identity.kind}/${identity.name} must appear exactly once (found ${String(count)})` });
   }
   if (!defaultDeny) violations.push({ rule: 'network-policy', detail: 'a default-deny Ingress+Egress NetworkPolicy is required' });
   if (!restrictedNamespace) violations.push({ rule: 'pod-security', detail: 'the namespace must enforce the restricted Pod Security Standard' });
-  if (!serverConfig) violations.push({ rule: 'server-config', detail: `ConfigMap ${configMapName} is required` });
+  if (!configMaps.has(configMapName)) violations.push({ rule: 'server-config', detail: `ConfigMap ${configMapName} is required` });
   return violations;
 };
 

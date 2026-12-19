@@ -25,13 +25,30 @@ const promotedDigest = `sha256:${'ab'.repeat(32)}`;
 const promotedCommit = 'c'.repeat(40);
 const files = await loadOverlay(overlayDir);
 
-const edit = (name: string, from: string | RegExp, to: string): OverlayFile[] =>
-  files.map((file) => {
+const editIn = (base: readonly OverlayFile[], name: string, from: string | RegExp, to: string): OverlayFile[] =>
+  base.map((file) => {
     if (file.name !== name) return file;
     const text = file.text.replace(from, to);
     if (text === file.text) throw new Error(`fixture edit did not apply to ${name}`);
     return { ...file, text };
   });
+
+const edit = (name: string, from: string | RegExp, to: string): OverlayFile[] => editIn(files, name, from, to);
+
+const withResource = (base: readonly OverlayFile[], extra: OverlayFile): OverlayFile[] => [
+  ...editIn(base, 'kustomization.yaml', '  - backup-cronjob.yaml\n', `  - backup-cronjob.yaml\n  - ${extra.name}\n`),
+  extra,
+];
+
+const overridesMap = (data: string): OverlayFile => ({
+  name: 'overrides.yaml',
+  text: `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ztab-server-overrides\ndata:\n${data}`,
+});
+
+const serverEnvFrom = '          envFrom:\n            - configMapRef:\n                name: ztab-server-config\n            - secretRef:\n                name: ztab-server-env\n          ports:';
+const serverEnvFromWith = (extra: string): string => serverEnvFrom.replace('          ports:', `${extra}          ports:`);
+const backupEnv = '              env:\n                - name: NODE_USE_ENV_PROXY\n';
+const backupEnvWith = (entry: string): string => `${backupEnv.replace('                - name: NODE_USE_ENV_PROXY\n', '')}${entry}                - name: NODE_USE_ENV_PROXY\n`;
 
 const rules = (candidate: readonly OverlayFile[], requirePromoted = false): string[] =>
   validateOverlay(candidate, { requirePromoted, hygienePolicy }).map((violation) => violation.rule);
@@ -135,6 +152,63 @@ describe('prod-1 server overlay policy', () => {
     expect(rules(edit('backup-cronjob.yaml', /\n\s+dnsPolicy: None/u, ''))).toContain('filtering-dns');
     expect(rules(edit('backup-cronjob.yaml', 'secretName: ztab-off-node-backup', 'secretName: ztab-server-env'))).toContain('secret-readers');
     expect(rules(edit('deployment.yaml', '                name: ztab-server-env', '                name: ztab-off-node-backup'))).toContain('secret-readers');
+  });
+
+  it('resolves every Secret reference form on every container and volume against the workload grant', () => {
+    const secretKeyRef = '                - name: LEAKED\n                  valueFrom:\n                    secretKeyRef:\n                      name: ztab-server-env\n                      key: ZTAB_MASTER_KEY\n';
+    expect(rules(edit('backup-cronjob.yaml', backupEnv, backupEnvWith(secretKeyRef)))).toEqual(['secret-readers']);
+    const projected = '              projected:\n                defaultMode: 256\n                sources:\n                  - secret:\n                      name: ztab-server-env\n';
+    expect(rules(edit('backup-cronjob.yaml', '              secret:\n                secretName: ztab-off-node-backup\n                defaultMode: 256\n', projected))).toEqual(['secret-readers']);
+    const ephemeral = '      ephemeralContainers:\n        - name: debug\n          image: ztab-server\n          envFrom:\n            - secretRef:\n                name: ztab-off-node-backup\n';
+    expect(rules(edit('deployment.yaml', '      initContainers:\n', `${ephemeral}      initContainers:\n`))).toContain('secret-readers');
+    const vault = '                - name: LEAKED\n                  valueFrom:\n                    vaultSecretRef:\n                      name: ztab-server-env\n';
+    expect(rules(edit('backup-cronjob.yaml', backupEnv, backupEnvWith(vault)))).toEqual(['reference-forms']);
+    const tmpVolume = '            - name: tmp\n              emptyDir:';
+    const csi = `            - name: store\n              csi:\n                driver: secrets-store.csi.k8s.io\n${tmpVolume}`;
+    expect(rules(edit('backup-cronjob.yaml', tmpVolume, csi))).toEqual(['reference-forms']);
+  });
+
+  it('binds Secret readers to the workload inventory, not to a self-declared pod label', () => {
+    const deployment = files.find((file) => file.name === 'deployment.yaml')?.text ?? '';
+    const shadow = { name: 'shadow.yaml', text: deployment.replace('metadata:\n  name: ztab-server\n', 'metadata:\n  name: ztab-server-shadow\n') };
+    const shadowRules = rules(withResource(files, shadow));
+    expect(shadowRules).toEqual(expect.arrayContaining(['workload-inventory', 'secret-readers', 'config-refs']));
+    expect(rules(edit('deployment.yaml', 'serviceAccountName: ztab-server', 'serviceAccountName: default'))).toEqual(['workload-inventory']);
+    expect(rules(edit('deployment.yaml', '      serviceAccountName: ztab-server\n', ''))).toEqual(['workload-inventory']);
+    const impersonating = editIn(
+      edit('backup-cronjob.yaml', '            app.kubernetes.io/name: ztab-off-node-backup\n', '            app.kubernetes.io/name: ztab-server\n'),
+      'backup-cronjob.yaml',
+      'secretName: ztab-off-node-backup',
+      'secretName: ztab-server-env',
+    );
+    expect(rules(impersonating)).toEqual(expect.arrayContaining(['workload-inventory', 'secret-readers']));
+    expect(rules(edit('kustomization.yaml', '  - backup-cronjob.yaml\n', ''))).toEqual(expect.arrayContaining(['workload-inventory']));
+  });
+
+  it('holds every ConfigMap and every resolved ConfigMap reference to the custody rules', () => {
+    expect(rules(withResource(files, overridesMap('  ZTAB_HTTP_ADAPTER: real\n')))).toEqual(['custody']);
+    expect(rules(withResource(files, overridesMap('  ZTAB_BROKER_URL: https://broker.example.com\n')))).toEqual(['custody']);
+    expect(rules(withResource(files, overridesMap('  ZTAB_SERVICE_TOKEN: placeholder\n')))).toEqual(['no-secret-objects']);
+    expect(rules(withResource(files, overridesMap('  GOOGLE_REFRESH: placeholder\n')))).toEqual(['custody']);
+    expect(rules(withResource(files, { ...overridesMap('  A: b\n'), text: `${overridesMap('  A: b\n').text}binaryData:\n  blob: AA==\n` }))).toEqual(['no-secret-objects']);
+    const attach = (data: string, extra: string): string[] =>
+      rules(editIn(withResource(files, overridesMap(data)), 'deployment.yaml', serverEnvFrom, serverEnvFromWith(extra)));
+    const secondEnvFrom = '            - configMapRef:\n                name: ztab-server-overrides\n';
+    expect(attach('  ZTAB_HTTP_ADAPTER: real\n', secondEnvFrom)).toEqual(expect.arrayContaining(['custody', 'config-refs']));
+    expect(attach('  ZTAB_BROKER_URL: https://broker.example.com\n', secondEnvFrom)).toEqual(expect.arrayContaining(['custody', 'config-refs']));
+    const prefixed = '            - prefix: ZTAB_\n              configMapRef:\n                name: ztab-server-overrides\n';
+    expect(attach('  HTTP_ADAPTER: real\n', prefixed)).toEqual(expect.arrayContaining(['custody', 'config-refs']));
+    const keyRef = (variable: string, map: string, key: string): string =>
+      `          env:\n            - name: ${variable}\n              valueFrom:\n                configMapKeyRef:\n                  name: ${map}\n                  key: ${key}\n`;
+    expect(attach("  RELEASE: 'true'\n", keyRef('ZTAB_RELEASE_ENABLED', 'ztab-server-overrides', 'RELEASE'))).toEqual(
+      expect.arrayContaining(['server-config', 'config-refs']),
+    );
+    expect(attach('  ADAPTER: real\n', keyRef('ZTAB_HTTP_ADAPTER', 'ztab-server-overrides', 'ADAPTER'))).toEqual(expect.arrayContaining(['custody', 'config-refs']));
+    expect(rules(edit('deployment.yaml', serverEnvFrom, serverEnvFromWith(keyRef('ZTAB_RELEASE_ENABLED', 'ztab-server-config', 'ZTAB_OWNER_ALLOW_REMOTE'))))).toEqual([]);
+    expect(rules(edit('deployment.yaml', serverEnvFrom, serverEnvFromWith(keyRef('ZTAB_LOG_LEVEL', 'ztab-server-config', 'ABSENT'))))).toEqual(['config-refs']);
+    expect(rules(edit('deployment.yaml', serverEnvFrom, serverEnvFromWith(keyRef('ZTAB_LOG_LEVEL', 'unknown-config', 'ANY'))))).toEqual(['config-refs', 'config-refs', 'config-refs']);
+    expect(rules(edit('deployment.yaml', serverEnvFrom, serverEnvFromWith("          env:\n            - name: ZTAB_RELEASE_ENABLED\n              value: 'true'\n")))).toEqual(['server-config']);
+    expect(rules(edit('backup-cronjob.yaml', backupEnv, backupEnvWith('                - name: ZTAB_GMAIL_ADAPTER_X\n                  value: real\n')))).toEqual([]);
   });
 
   it('documents the secret contract as references only, outside the rendered resources', () => {

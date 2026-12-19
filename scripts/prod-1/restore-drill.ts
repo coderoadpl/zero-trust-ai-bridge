@@ -35,7 +35,7 @@ export interface DrillReport {
 
 interface DrillArgs {
   envelope: string;
-  envelopeSha256: string | null;
+  envelopeSha256: string;
   keyFile: string;
   masterKeyFile: string;
   anchorFile: string;
@@ -45,7 +45,7 @@ interface DrillArgs {
 
 const valueFlags = ['--envelope', '--envelope-sha256', '--key-file', '--master-key-file', '--anchor-file', '--work-root'];
 const usage =
-  'usage: restore-drill --envelope <fetched file> --key-file <envelope key> --master-key-file <file> --anchor-file <independent audit anchor> [--envelope-sha256 <hex>] [--work-root <dir>] [--keep]';
+  'usage: restore-drill --envelope <fetched file> --key-file <envelope key> --master-key-file <file> --anchor-file <independent audit anchor> --envelope-sha256 <hex from stage 1> [--work-root <dir>] [--keep]';
 
 const parseArgs = (argv: readonly string[]): DrillArgs => {
   const values = new Map<string, string>();
@@ -67,9 +67,11 @@ const parseArgs = (argv: readonly string[]): DrillArgs => {
   const keyFile = values.get('--key-file');
   const masterKeyFile = values.get('--master-key-file');
   const anchorFile = values.get('--anchor-file');
-  if (envelope === undefined || keyFile === undefined || masterKeyFile === undefined || anchorFile === undefined) throw new Prod1Failure(usage);
-  const envelopeSha256 = values.get('--envelope-sha256') ?? null;
-  if (envelopeSha256 !== null && !digestPattern.test(envelopeSha256)) throw new Prod1Failure('--envelope-sha256 must be 64 lowercase hex');
+  const envelopeSha256 = values.get('--envelope-sha256');
+  if (envelope === undefined || keyFile === undefined || masterKeyFile === undefined || anchorFile === undefined || envelopeSha256 === undefined) {
+    throw new Prod1Failure(usage);
+  }
+  if (!digestPattern.test(envelopeSha256)) throw new Prod1Failure('--envelope-sha256 must be 64 lowercase hex');
   return {
     envelope,
     envelopeSha256,
@@ -199,7 +201,7 @@ export const runRestoreDrill = async (argv: readonly string[]): Promise<DrillRep
     return report('fail', { anchorSha256 });
   }
   const envelopeSha256 = sha256Hex(envelope);
-  const matchesFetch = args.envelopeSha256 === null || args.envelopeSha256 === envelopeSha256;
+  const matchesFetch = args.envelopeSha256 === envelopeSha256;
   checks.push({
     name: 'envelope',
     ok: matchesFetch,

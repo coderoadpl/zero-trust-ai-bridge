@@ -50,13 +50,16 @@ describe('prod-1 drill stage 1: fetch', () => {
 });
 
 describe('prod-1 drill stage 2: decrypt, restore, verify', () => {
-  it('takes no object-store configuration and requires an independent anchor file', async () => {
-    const files = ['--envelope', join(root, 'e'), '--key-file', join(root, 'k'), '--master-key-file', join(root, 'm')];
+  it('takes no object-store configuration and requires an independent anchor file and the stage 1 digest', async () => {
+    const keyed = ['--envelope', join(root, 'e'), '--key-file', join(root, 'k'), '--master-key-file', join(root, 'm')];
+    const files = [...keyed, '--envelope-sha256', 'a'.repeat(64)];
     await expect(runRestoreDrill([...files, '--anchor-file', join(root, 'a'), '--config', fetchConfig])).rejects.toThrow(/never takes object-store/u);
     await expect(runRestoreDrill([...files, '--anchor-file', join(root, 'a'), '--object', object])).rejects.toThrow(/never takes object-store/u);
     await expect(runRestoreDrill(files)).rejects.toThrow(/--anchor-file/u);
     await expect(runRestoreDrill([...files, '--anchor-file', join(root, 'absent.anchor')])).rejects.toThrow(/regular file/u);
     await expect(runRestoreDrill([...files, '--anchor-file', store])).rejects.toThrow(/regular file/u);
+    await expect(runRestoreDrill([...keyed, '--anchor-file', join(root, 'a')])).rejects.toThrow(/^usage: restore-drill .*--envelope-sha256 <hex from stage 1>/u);
+    await expect(runRestoreDrill([...keyed, '--anchor-file', join(root, 'a'), '--envelope-sha256', 'A'.repeat(64)])).rejects.toThrow(/64 lowercase hex/u);
   });
 
   it('hands the restore child only the master key, its isolated paths and locale basics', () => {

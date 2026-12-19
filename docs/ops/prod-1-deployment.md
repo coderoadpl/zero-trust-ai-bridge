@@ -31,10 +31,21 @@ every promotion:
   server never builds a provider client. Provider access exists only as
   `broker.call` through `ZTAB_BROKER_URL`, which must name the in-cluster
   `ztab-broker` Service. No `GOOGLE_*` or `ZTAB_FAKE_*` key, adapter override or
-  broker override may appear in the ConfigMap or in a container env.
-- each Secret has one reader. Only the server mounts `ztab-server-env`, and its
-  contract carries `ZTAB_MASTER_KEY` alone. Only the backup job mounts
-  `ztab-off-node-backup`.
+  broker override may appear in any ConfigMap or in a container env. The policy
+  resolves every `envFrom.configMapRef` (with its `prefix`) and every
+  `env.valueFrom.configMapKeyRef` into each container's effective environment
+  and holds that environment to the same rules.
+- workloads come from a fixed inventory: the `ztab-server` Deployment with
+  service account `ztab-server`, and the `ztab-off-node-backup` CronJob with
+  service account `ztab-off-node-backup`, each with its matching
+  `app.kubernetes.io/name` pod label. Any other workload is refused and reads
+  no Secret or ConfigMap.
+- each Secret has one reader. Only the server reads `ztab-server-env`, and its
+  contract carries `ZTAB_MASTER_KEY` alone. Only the backup job reads
+  `ztab-off-node-backup`. Every reference form counts: `envFrom.secretRef`,
+  `env.valueFrom.secretKeyRef`, `secret` and `projected` volumes, on init,
+  regular and ephemeral containers. An unrecognised `envFrom`, `valueFrom`,
+  volume or projected source form is refused.
 - a default-deny Ingress and Egress `NetworkPolicy` with selector-only peers.
   The server accepts traffic only from namespaces labelled
   `zero-trust-ai-bridge/ingress-controller: "true"`. It may reach only the
@@ -45,7 +56,8 @@ every promotion:
   `0.0.0.0/0` included, as is an empty selector or an unlisted peer.
 - every pod resolves names only through the filtering DNS: `dnsPolicy: None`
   with an explicit nameserver.
-- no `Secret` objects and no secret-like ConfigMap keys.
+- no `Secret` objects, no ConfigMap `binaryData` and no secret-like ConfigMap
+  keys.
   `secret-contract.yaml.template` documents the two ExternalSecrets the cluster
   must provide (`ztab-server-env`, `ztab-off-node-backup`) as references only.
 - the overlay is self-contained: no base, no test-cluster reference, no
