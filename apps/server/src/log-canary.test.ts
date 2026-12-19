@@ -56,9 +56,10 @@ const clientSecret = 'fake-oauth-client-secret-canary';
 const clientId = 'fake-oauth-client-id-canary';
 const webhook = 'fake-notification-secret-canary-32bytes';
 const provider = 'fake-broker-provider-token-canary';
+const caller = 'fake-broker-caller-token-canary-0123456789';
 const authorization = 'fake-authorization-header-canary';
 const blockedPath = 'fake-migration-error-path-canary';
-const credentials = [masterKey, dbPassword, migratorPassword, clientSecret, clientId, webhook, provider, authorization, blockedPath];
+const credentials = [masterKey, dbPassword, migratorPassword, clientSecret, clientId, webhook, provider, caller, authorization, blockedPath];
 
 const assertClean = (surface: string, text: string, additional: readonly string[] = []) => {
   expect([...credentials, ...additional].filter((value) => value.length > 0 && text.includes(value)).length, surface).toBe(0);
@@ -71,8 +72,10 @@ it('keeps fixture credentials out of migration, startup, health, envelopes, term
     const webDistDir = join(dir, 'web');
     const webhookFile = join(dir, 'webhook');
     const tokenFile = join(dir, 'provider-token');
+    const callerFile = join(dir, 'caller-token');
     const catalogue = join(dir, 'catalogue.json');
     await mkdir(webDistDir);
+    await writeFile(callerFile, caller, { mode: 0o600 });
     await writeFile(join(webDistDir, 'index.html'), '<!doctype html><title>ZTAB</title>');
     await writeFile(webhookFile, webhook, { mode: 0o600 });
     await writeFile(tokenFile, `${provider} invalid`, { mode: 0o600 });
@@ -90,7 +93,7 @@ it('keeps fixture credentials out of migration, startup, health, envelopes, term
     const migrated = await run(['adapters/db/migrate.ts'], { ...migrationEnv, ZTAB_DB_PATH: dataDir });
     expect(migrated.code).toBe(0);
     assertClean('migrate success', migrated.stderr + migrated.stdout);
-    const broker = await run(['broker/main.ts'], { BROKER_CATALOGUE_FILE: catalogue, BROKER_HA_TOKEN_FILE: tokenFile,
+    const broker = await run(['broker/main.ts'], { BROKER_CATALOGUE_FILE: catalogue, BROKER_HA_TOKEN_FILE: tokenFile, BROKER_CALLER_TOKEN_FILE: callerFile,
       BROKER_CONNECT_PROXY: 'http://127.0.0.1:1', BROKER_HA_ORIGIN: 'https://provider.invalid' });
     expect(broker.code).not.toBe(0);
     expect(broker.stderr).toContain('Broker startup failed');
@@ -160,12 +163,14 @@ it('keeps the loaded broker token out of health, a refused provider call, and pr
     const address = proxy.address();
     if (address === null || typeof address === 'string') throw new Error('No proxy port');
     const tokenFile = join(dir, 'provider-token');
+    const callerFile = join(dir, 'caller-token');
     const catalogue = join(dir, 'catalogue.json');
     await writeFile(tokenFile, provider, { mode: 0o600 });
+    await writeFile(callerFile, caller, { mode: 0o600 });
     await writeFile(catalogue, JSON.stringify([{ operation: 'ha.state.list', resource: 'camera.front', parameters: {}, response: {} }]));
     const port = await ephemeralPort();
     const base = `http://127.0.0.1:${port}`;
-    const env = { BROKER_PORT: String(port), BROKER_CATALOGUE_FILE: catalogue, BROKER_HA_TOKEN_FILE: tokenFile,
+    const env = { BROKER_PORT: String(port), BROKER_CATALOGUE_FILE: catalogue, BROKER_HA_TOKEN_FILE: tokenFile, BROKER_CALLER_TOKEN_FILE: callerFile,
       BROKER_CONNECT_PROXY: `http://127.0.0.1:${address.port}`, BROKER_HA_ORIGIN: 'https://provider.invalid' };
     for (const phase of ['startup', 'restart']) {
       const broker = launch('broker/main.ts', env);
@@ -174,8 +179,15 @@ it('keeps the loaded broker token out of health, a refused provider call, and pr
         const health = await fetch(`${base}/health`, { signal: AbortSignal.timeout(1_000) });
         expect(health.status).toBe(200);
         assertClean(`broker ${phase} health`, await health.text());
+        const refused = await fetch(`${base}/call`, {
+          method: 'POST', signal: AbortSignal.timeout(10_000), headers: { authorization: `Bearer ${provider}` },
+          body: JSON.stringify({ operation: 'ha.state.list', parameters: {} }),
+        });
+        expect(refused.status).toBe(401);
+        assertClean(`broker ${phase} refused caller`, await refused.text());
         const call = await fetch(`${base}/call`, {
-          method: 'POST', signal: AbortSignal.timeout(10_000), body: JSON.stringify({ operation: 'ha.state.list', parameters: {} }),
+          method: 'POST', signal: AbortSignal.timeout(10_000), headers: { authorization: `Bearer ${caller}` },
+          body: JSON.stringify({ operation: 'ha.state.list', parameters: {} }),
         });
         expect(call.status).toBe(502);
         assertClean(`broker ${phase} call`, await call.text());
@@ -187,6 +199,20 @@ it('keeps the loaded broker token out of health, a refused provider call, and pr
       }
     }
     expect(connectAttempts).toBe(2);
+    for (const [label, startup] of [
+      ['missing caller token', { ...env, BROKER_CALLER_TOKEN_FILE: join(dir, 'absent') }],
+      ['unset caller token', { ...env, BROKER_CALLER_TOKEN_FILE: undefined }],
+      ['caller token equal to the provider token', { ...env, BROKER_CALLER_TOKEN_FILE: tokenFile }],
+    ] as const) {
+      const refused = await run(['broker/main.ts'], startup);
+      expect(refused.code, label).not.toBe(0);
+      expect(refused.stderr, label).toContain('Broker startup failed');
+      assertClean(`broker ${label}`, refused.stdout + refused.stderr);
+    }
+    await writeFile(callerFile, 'short-caller-token', { mode: 0o600 });
+    const short = await run(['broker/main.ts'], env);
+    expect(short.code).not.toBe(0);
+    expect(short.stderr).toContain('Broker startup failed');
   } finally {
     await Promise.all([rm(dir, { recursive: true, force: true }), new Promise<void>((resolve) => { proxy.close(() => { resolve(); }); })]);
   }
@@ -199,7 +225,8 @@ it('starts the broker image files on plain Node without a package manifest', asy
       copyFile(new URL(`../../../broker/${name}`, import.meta.url), join(dir, name))));
     const port = await ephemeralPort();
     const commit = 'a'.repeat(40);
-    const broker = launch('main.ts', { BROKER_PORT: String(port), APP_COMMIT_SHA: commit }, { cwd: dir, nodeArgs: [] });
+    await writeFile(join(dir, 'caller-token'), caller, { mode: 0o600 });
+    const broker = launch('main.ts', { BROKER_PORT: String(port), APP_COMMIT_SHA: commit, BROKER_CALLER_TOKEN_FILE: join(dir, 'caller-token') }, { cwd: dir, nodeArgs: [] });
     try {
       await ready(port, broker, '/health');
       const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1_000) });

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +17,7 @@ const proposedData = z.object({ records: z.array(z.object({ id: z.uuid() })) });
 const responseData = z.object({ ok: z.literal(true), data: z.unknown() });
 const tokenData = z.object({ credential: z.object({ id: z.uuid() }), token: z.string() });
 const projectData = z.object({ project: z.object({ id: z.uuid(), projectHash: z.string().nullable() }) });
+const callerToken = 'fake-broker-caller-token-0123456789abcdef';
 const decoded = async (response: Response) => responseData.parse(await response.json()).data;
 
 const withBrokerRoutes = async (exercise: (fixture: {
@@ -42,9 +43,11 @@ const withBrokerRoutes = async (exercise: (fixture: {
   if (address === null || typeof address === 'string') throw new Error('Missing stub address');
   const dir = await mkdtemp(join(tmpdir(), 'ztab-broker-routes-'));
   try {
+    const tokenFile = join(dir, 'broker-caller-token');
+    await writeFile(tokenFile, callerToken, { mode: 0o600 });
     const env = serverEnvSchema.parse({
-      ZTAB_MASTER_KEY: Buffer.alloc(32).toString('base64'), ZTAB_DB_PATH: dir,
-      ZTAB_BROKER_URL: `http://127.0.0.1:${address.port}`, ZTAB_GMAIL_ADAPTER: 'fake', ZTAB_DRIVE_ADAPTER: 'fake',
+      ZTAB_MASTER_KEY: Buffer.alloc(32).toString('base64'), ZTAB_DB_PATH: join(dir, 'data'),
+      ZTAB_BROKER_URL: `http://127.0.0.1:${address.port}`, ZTAB_BROKER_TOKEN_FILE: tokenFile, ZTAB_GMAIL_ADAPTER: 'fake', ZTAB_DRIVE_ADAPTER: 'fake',
     });
     await migrate(env);
     const composed = await compose(env);
@@ -130,7 +133,7 @@ it('sends exactly one broker request, only for the named grant after owner appro
   expect(observed).toEqual([]);
   await decoded(await approve(owner, ownerToken, id, projectHash));
   expect((await executeProject(deps, id)).ok).toBe(true);
-  expect(observed).toEqual([{ body: input, authorization: undefined }]);
+  expect(observed).toEqual([{ body: input, authorization: `Bearer ${callerToken}` }]);
 }), 30_000);
 
 it('charges the credential outbound bucket for each approved broker operation', () => withBrokerRoutes(async ({ deps, observed }) => {
@@ -149,7 +152,7 @@ it('charges the credential outbound bucket for each approved broker operation', 
   await decoded(await request(fixedAgent, `/api/projects/${id}/submit`, token));
   await decoded(await approve(fixedOwner, ownerToken, id, await preview(fixedOwner, ownerToken, id)));
   expect((await executeProject(fixedClockDeps, id)).ok).toBe(true);
-  expect(observed).toEqual([{ body: input, authorization: undefined }]);
+  expect(observed).toEqual([{ body: input, authorization: `Bearer ${callerToken}` }]);
   expect(await decoded(await request(fixedOwner, `/api/operations/${second.id}`, ownerToken, undefined, 'GET'))).toMatchObject({
     status: 'failed', error: { code: 'rate_limited', details: { bucket: 'google_calls_per_minute', requestSent: false } },
   });

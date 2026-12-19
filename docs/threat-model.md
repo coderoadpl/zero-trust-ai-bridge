@@ -272,6 +272,25 @@ matches nothing.
 operation inputs, pre-state, previews, results and audit payloads are all
 encrypted at rest.
 
+Each blob is a `v: 2` envelope whose GCM additional authenticated data binds the
+format, algorithm, key id, column purpose (for example
+`operation_record.input` or `secret_version.value`), the owning row id and, for
+secret values, the version. Decryption always supplies the expected context, so a
+ciphertext copied into another row, another column or another secret version
+fails authentication instead of decrypting, and so does a changed tag, IV or key
+id. Runtime reads never accept an unbound `v: 1` envelope; there is no silent
+legacy fallback.
+
+**Legacy cutover.** A database written before context binding holds `v: 1`
+envelopes. The server refuses to boot while any remain. The one-time upgrade
+runs only through the migration entry with the explicit argv flag
+`--upgrade-legacy-ciphertext` (never an environment variable, so it cannot
+persist in deployment config). It decrypts each `v: 1` blob under its key id and
+reseals it as `v: 2` under the current key, bound to the row it sits in, inside one
+transaction. That upgrade trusts the legacy row placement, so run it once on a
+database whose integrity you accept; afterwards a row swap is detected. Restoring
+a pre-cutover backup needs the same flagged migration before the server starts.
+
 **Residual risk.** The copy still reveals metadata: how many operations, of
 which operation ids, at which times, against which credential. An attacker who
 also obtains `ZTAB_MASTER_KEY` obtains everything. With `ZTAB_MASTER_KEY` in a
@@ -1178,8 +1197,24 @@ an empty signed catalogue and accepts only named operation/resource/parameter
 tuples; paths, verbs and credentials are never caller supplied. Per-attribute
 projection (including nested content), credential-shaped field and token-URL
 filtering, and size limits constrain responses. ZTAB approves and audits a
-`broker.call`; the broker itself trusts the ZTAB service and independently
-checks the tuple. The first read tuple's projection excludes `attributes`.
+`broker.call`; the broker authenticates ZTAB and independently checks the tuple.
+
+`POST /call` requires `Authorization: Bearer <caller token>`, a dedicated random
+value of 32 to 512 printable ASCII characters. The broker compares SHA-256
+digests of the presented and expected values with `timingSafeEqual` before it
+reads the request body, and answers a missing or wrong bearer with `401` and a
+closed connection. `GET /health` stays unauthenticated and reveals only the
+validated commit. The broker refuses to start without a readable
+`BROKER_CALLER_TOKEN_FILE`, with a malformed value, or with a value equal to the
+provider token. The server refuses an environment that sets `ZTAB_BROKER_URL`
+without `ZTAB_BROKER_TOKEN_FILE`, and refuses to boot when that file is missing,
+not a regular file, readable by group or others, or malformed. The custody split
+holds: the owner provisions the caller token as its own key in
+`ztab-server-env` and in `ztab-broker-tokens`; the server never receives the
+provider token, and the caller token only grants what ZTAB can already ask the
+broker for (X7). Network policy still limits who can reach the broker; the
+bearer stops a peer that gets past it. Rotate the caller token by updating both
+Secrets and restarting the broker and then the server. The first read tuple's projection excludes `attributes`.
 Only load a provider token when the registrar, DNS operator and machine that
 both ends TLS and runs the app are the owner's alone. A separate reviewed
 promotion and acceptance is required for any additional or write operation.

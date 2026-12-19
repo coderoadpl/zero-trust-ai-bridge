@@ -1,3 +1,5 @@
+import { readFile, stat } from 'node:fs/promises';
+
 import { z } from 'zod';
 
 import { brokerCallInputSchema, brokerHealthSchema } from '#core/contract/index.js';
@@ -11,9 +13,22 @@ const RESPONSE_LIMIT = 256 * 1024;
 const CALL_TIMEOUT_MS = 10_000;
 const HEALTH_TIMEOUT_MS = 2_000;
 
+const CALLER_TOKEN = /^[\x21-\x7e]{32,512}$/u;
+
 const unavailable = () => err(providerError('Broker is not reachable or returned invalid data'));
 
-export const createBrokerClient = (origin: string): BrokerPort => {
+export const loadBrokerCallerToken = async (path: string): Promise<string> => {
+  const info = await stat(path).catch(() => null);
+  if (info === null || !info.isFile()) throw new Error('ZTAB_BROKER_TOKEN_FILE must be an existing regular file');
+  const mode = info.mode & 0o777;
+  if ((mode & 0o077) !== 0) throw new Error(`ZTAB_BROKER_TOKEN_FILE must have mode 0600; found ${mode.toString(8)}`);
+  const token = (await readFile(path, 'utf8')).trim();
+  if (!CALLER_TOKEN.test(token)) throw new Error('ZTAB_BROKER_TOKEN_FILE must hold 32 to 512 printable ASCII characters');
+  return token;
+};
+
+export const createBrokerClient = (origin: string, callerToken: string): BrokerPort => {
+  if (!CALLER_TOKEN.test(callerToken)) throw new Error('Broker caller token must hold 32 to 512 printable ASCII characters');
   const url = new URL(origin);
   const scheme = url.protocol === 'https:' ? 'https' : 'http';
   const port = url.port === '' ? schemeDefaultPort(scheme) : Number(url.port);
@@ -31,6 +46,7 @@ export const createBrokerClient = (origin: string): BrokerPort => {
       const address = await withDeadline(addressFor(), signal);
       if (address === null || address === undefined || signal.aborted) return unavailable();
       const headers: [string, string][] = [['host', url.host], ['accept', 'application/json'], ['connection', 'close']];
+      if (target === '/call') headers.push(['authorization', `Bearer ${callerToken}`]);
       if (body !== null) headers.push(['content-type', 'application/json'], ['content-length', String(body.byteLength)]);
       const result = await transport.exchange({ scheme, port, address, host: hostname, method, target, headers, body,
         connectTimeoutMs: 1500, signal });
@@ -38,6 +54,7 @@ export const createBrokerClient = (origin: string): BrokerPort => {
       const { response } = result;
       try {
         if (response.status === 403 && target === '/call') return err(forbidden('Broker refused the operation', { requestSent: false }));
+        if (response.status === 401 && target === '/call') return err(providerError('Broker refused the ZTAB caller credential'));
         if (response.status !== 200) return unavailable();
         const chunks: Uint8Array[] = [];
         let size = 0;

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -8,7 +8,7 @@ import { sql } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { createAesGcmEncryptor } from '#adapters/crypto/encryptor.js';
+import { createAesGcmEncryptor, keyIdForMasterKey } from '#adapters/crypto/encryptor.js';
 import { sha256Hasher } from '#adapters/crypto/hasher.js';
 import { createDb } from '#adapters/db/client.js';
 import { FakeGmailProvider } from '#adapters/google/fake/gmail.js';
@@ -1107,6 +1107,46 @@ describe('compose', () => {
       expect(cause.message).not.toContain(otherKey);
       expect(cause.message).not.toContain(masterKey);
       await expect(stat(join(dataDir, 'owner-setup-code'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('refuses legacy unbound ciphertext at boot until the flagged migration upgrades it', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ztab-compose-legacy-cipher-'));
+    const env = serverEnvSchema.parse({ ZTAB_MASTER_KEY: masterKey, ZTAB_DB_PATH: dataDir, ...withFakeDrive });
+    await migrate(env);
+    const db = await createDb(env, createAesGcmEncryptor(masterKey), sha256Hasher);
+    try {
+      const event = await db.repositories.auditEvents.append({
+        id: '00000000-0000-4000-8000-000000000404',
+        at: '2026-09-22T08:00:00.000Z',
+        actor: { kind: 'system' },
+        action: 'owner.initialised',
+        subject: {},
+        callKind: null,
+        payload: { fixture: 'legacy' },
+      });
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', Buffer.from(masterKey, 'base64'), iv);
+      const ct = Buffer.concat([cipher.update(JSON.stringify({ fixture: 'legacy' }), 'utf8'), cipher.final()]);
+      const legacy = { v: 1, kid: keyIdForMasterKey(masterKey), iv: iv.toString('base64'), ct: ct.toString('base64'), tag: cipher.getAuthTag().toString('base64') };
+      await db.execute(sql`update audit_events set payload = ${JSON.stringify(legacy)}::jsonb where id = ${event.id}`);
+    } finally {
+      await db.close();
+    }
+    try {
+      await expect(compose(env)).rejects.toThrow(/1 legacy encrypted payloads.*--upgrade-legacy-ciphertext/u);
+      await expect(stat(join(dataDir, 'owner-setup-code'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(migrate(env)).resolves.toBe(0);
+      await expect(compose(env)).rejects.toThrow('--upgrade-legacy-ciphertext');
+      await expect(migrate(env, { upgradeLegacyCiphertext: true })).resolves.toBe(1);
+      const deps = await compose(env);
+      try {
+        expect(deps.auditHead.seq).toBe(1);
+      } finally {
+        await deps.close();
+      }
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }

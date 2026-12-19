@@ -84,6 +84,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.zero-trust-a
 pnpm -s run cli --json health
 ```
 
+The server refuses to boot while the ledger still holds encrypted payloads from before context
+binding (threat model §5). Upgrade them once, with the service stopped and a fresh backup taken, by
+appending `--upgrade-legacy-ciphertext` to the migrate command above.
+
 ## Switch to a real Google account
 
 After creating a Desktop OAuth client (docs/oauth-setup.md), in `server.env`: set

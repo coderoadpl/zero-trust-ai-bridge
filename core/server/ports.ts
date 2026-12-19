@@ -56,12 +56,30 @@ export interface SecretHasherPort {
   verifySecret: (secret: string, secretHash: string) => boolean | Promise<boolean>;
 }
 
-export interface EncryptorPort {
-  encryptJson: (plaintext: JsonValue) => EncryptedBlob;
-  decryptJson: (ciphertext: EncryptedBlob) => JsonValue;
+export type EncryptionPurpose =
+  | 'google_connection.refresh_token'
+  | 'google_connection.access_token'
+  | 'operation_record.input'
+  | 'operation_record.pre_state'
+  | 'operation_record.preview'
+  | 'operation_record.result_preview'
+  | 'operation_record.result'
+  | 'audit_event.payload'
+  | 'secret_version.value';
+
+export interface EncryptionContext {
+  purpose: EncryptionPurpose;
+  recordId: string;
+  version?: number;
 }
 
-interface KeyRotationCounts {
+export interface EncryptorPort {
+  encryptJson: (plaintext: JsonValue, context: EncryptionContext) => EncryptedBlob;
+  decryptJson: (ciphertext: EncryptedBlob, context: EncryptionContext) => JsonValue;
+  upgradeLegacyBlob: (ciphertext: EncryptedBlob, context: EncryptionContext) => EncryptedBlob;
+}
+
+export interface KeyRotationCounts {
   googleConnectionRefreshTokens: number;
   googleConnectionAccessTokens: number;
   operationInputs: number;
