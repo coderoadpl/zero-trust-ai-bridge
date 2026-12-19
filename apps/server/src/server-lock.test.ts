@@ -1,10 +1,38 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { acquireServerLock, assertServerLockNotLive, serverLockPath } from './server-lock.js';
+import { acquireServerLock, assertServerLockNotLive, currentProcessScope, serverLockLease, serverLockPath } from './server-lock.js';
+
+const ownLockContent = async (pid = process.pid) => {
+  const scope = await currentProcessScope();
+  return `${scope === null ? String(pid) : `${String(pid)} ${scope}`}\n`;
+};
+
+const foreignScope = async () => {
+  const scope = await currentProcessScope();
+  if (scope === null) throw new Error('PID namespace scope unavailable');
+  const [boot, namespace] = scope.split('.');
+  return `${boot ?? ''}.${namespace === '1' ? '2' : '1'}`;
+};
+
+const withDataDir = async (test: (dataDir: string) => Promise<void>) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'ztab-lock-scope-'));
+  try {
+    await test(dataDir);
+  } finally {
+    vi.useRealTimers();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+};
+
+const ageLock = async (dataDir: string, ageMs: number) => {
+  const at = new Date(Date.now() - ageMs);
+  await utimes(serverLockPath(dataDir), at, at);
+};
 
 describe('server lock file', () => {
   it('accepts a missing or invalid lock as stopped', async () => {
@@ -22,7 +50,7 @@ describe('server lock file', () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ztab-lock-'));
     try {
       const lock = await acquireServerLock(dataDir);
-      await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe(`${String(process.pid)}\n`);
+      await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe(await ownLockContent());
       expect((await stat(serverLockPath(dataDir))).mode & 0o777).toBe(0o600);
       await expect(assertServerLockNotLive(dataDir)).resolves.toEqual({ ok: true, value: undefined });
       await lock.release();
@@ -52,12 +80,18 @@ describe('server lock file', () => {
     }
   });
 
-  it('treats the current pid as a stale lock', async () => {
+  it('treats the current pid in a legacy or same-namespace lock as a stale lock', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ztab-self-lock-'));
     try {
       await writeFile(serverLockPath(dataDir), `${String(process.pid)}\n`, { mode: 0o600 });
       const lock = await acquireServerLock(dataDir);
-      await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe(`${String(process.pid)}\n`);
+      await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe(await ownLockContent());
+      await lock.release();
+      await writeFile(serverLockPath(dataDir), await ownLockContent(), { mode: 0o600 });
+      const relock = await acquireServerLock(dataDir);
+      await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe(await ownLockContent());
+      await relock.release();
+      await writeFile(serverLockPath(dataDir), `${String(process.pid)}\n`, { mode: 0o600 });
       await lock.release();
     } finally {
       await rm(dataDir, { recursive: true, force: true });
@@ -107,9 +141,9 @@ describe('server lock file', () => {
     try {
       await writeFile(serverLockPath(dataDir), '2147483647\n', { mode: 0o600 });
       await expect(
-        acquireServerLock(dataDir, process.pid, async () => {
+        acquireServerLock(dataDir, { afterStaleLockRemoved: async () => {
           await writeFile(serverLockPath(dataDir), `${String(process.pid)}\n`, { mode: 0o600 });
-        }),
+        } }),
       ).rejects.toThrow(`Server lock ${serverLockPath(dataDir)} was acquired by another process`);
     } finally {
       await rm(dataDir, { recursive: true, force: true });
@@ -122,7 +156,7 @@ describe('server lock file', () => {
       await mkdir(dataDir, { recursive: true, mode: 0o700 });
       await writeFile(serverLockPath(dataDir), '2147483647\n', { mode: 0o600 });
       const lock = await acquireServerLock(dataDir);
-      await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe(`${String(process.pid)}\n`);
+      await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe(await ownLockContent());
       await writeFile(serverLockPath(dataDir), '2147483647\n', { mode: 0o600 });
       await lock.release();
       await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe('2147483647\n');
@@ -152,4 +186,68 @@ describe('server lock file', () => {
       await rm(dataDir, { recursive: true, force: true });
     }
   });
+
+  it('recovers the lock of a crashed server in the same PID namespace', () => withDataDir(async (dataDir) => {
+    const scope = await currentProcessScope();
+    await writeFile(serverLockPath(dataDir), `2147483647${scope === null ? '' : ` ${scope}`}\n`, { mode: 0o600 });
+    const lock = await acquireServerLock(dataDir);
+    await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe(await ownLockContent());
+    await lock.release();
+  }));
+
+  it.each([1, process.pid])('never takes over a freshly refreshed pid %i lock from another PID namespace', (pid) => withDataDir(async (dataDir) => {
+    const content = `${String(pid)} ${await foreignScope()}\n`;
+    await writeFile(serverLockPath(dataDir), content, { mode: 0o600 });
+    await ageLock(dataDir, serverLockLease.staleMs - 5_000);
+    const kill = vi.spyOn(process, 'kill');
+    await expect(acquireServerLock(dataDir)).rejects.toThrow(
+      `Server lock ${serverLockPath(dataDir)} is held by pid ${String(pid)} in another PID namespace; it is treated as stale 60s after its last refresh`,
+    );
+    expect(kill).not.toHaveBeenCalled();
+    kill.mockRestore();
+    await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe(content);
+    await expect(assertServerLockNotLive(dataDir)).resolves.toMatchObject({ ok: false, error: { code: 'conflict', details: { pid } } });
+  }));
+
+  it('recovers a PID 1 lock left by a killed container once its lease expires', () => withDataDir(async (dataDir) => {
+    await writeFile(serverLockPath(dataDir), `1 ${await foreignScope()}\n`, { mode: 0o600 });
+    await ageLock(dataDir, serverLockLease.staleMs);
+    await expect(assertServerLockNotLive(dataDir)).resolves.toEqual({ ok: true, value: undefined });
+    const lock = await acquireServerLock(dataDir, { pid: 1 });
+    await expect(readFile(serverLockPath(dataDir), 'utf8')).resolves.toBe(await ownLockContent(1));
+    await lock.release();
+    await expect(stat(serverLockPath(dataDir))).rejects.toMatchObject({ code: 'ENOENT' });
+  }));
+
+  it('judges a lock from a previous boot by its lease instead of a pid probe', () => withDataDir(async (dataDir) => {
+    await writeFile(serverLockPath(dataDir), `1 ${randomUUID()}.1\n`, { mode: 0o600 });
+    await expect(assertServerLockNotLive(dataDir)).resolves.toMatchObject({ ok: false, error: { code: 'conflict' } });
+    await ageLock(dataDir, serverLockLease.staleMs + 1_000);
+    await expect(assertServerLockNotLive(dataDir)).resolves.toEqual({ ok: true, value: undefined });
+  }));
+
+  it('refreshes its lease while held and stops on release', () => withDataDir(async (dataDir) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let now = Date.parse('2026-12-01T00:00:00.000Z');
+    const lost = vi.fn<(cause: unknown) => void>();
+    const lock = await acquireServerLock(dataDir, { now: () => now, onLeaseLost: lost });
+    expect((await stat(serverLockPath(dataDir))).mtimeMs).toBe(now);
+    now += serverLockLease.refreshMs;
+    await vi.advanceTimersByTimeAsync(serverLockLease.refreshMs);
+    await vi.waitFor(async () => { expect((await stat(serverLockPath(dataDir))).mtimeMs).toBe(now); });
+    await expect(assertServerLockNotLive(dataDir, () => now + serverLockLease.staleMs - 1)).resolves.toMatchObject({ ok: true });
+    await lock.release();
+    await vi.advanceTimersByTimeAsync(serverLockLease.refreshMs * 3);
+    expect(lost).not.toHaveBeenCalled();
+  }));
+
+  it('reports a lease it can no longer refresh', () => withDataDir(async (dataDir) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const lost = vi.fn<(cause: unknown) => void>();
+    const lock = await acquireServerLock(dataDir, { onLeaseLost: lost });
+    await rm(serverLockPath(dataDir));
+    await vi.advanceTimersByTimeAsync(serverLockLease.refreshMs);
+    await vi.waitFor(() => { expect(lost).toHaveBeenCalledWith(expect.objectContaining({ code: 'ENOENT' })); });
+    await lock.release();
+  }));
 });

@@ -32,11 +32,11 @@ export const prodKitRecordHash = (value: unknown) => prodKitHash(v7CanonicalByte
 const base = 'bases/control-plane-v7';
 const overlay = 'overlays/prod-1/v7';
 const templatePins = {
-  [`${base}/deployment.yaml`]: '9a5a257d49e227ed55fb738076a81b5c72cd3f0763c8d7626cbc99da52a18bbf',
+  [`${base}/deployment.yaml`]: 'a12ec4235490581badb2f4b2ff7561337a5c8245680b82860d6cc1aebddd1811',
   [`${base}/kustomization.yaml`]: 'b074f5274b540eb3d4dc5fb5c5bb42a0f6901e5bec690a276ec29909cbcfda2e',
   [`${base}/service.yaml`]: 'a1c322ada694d273d864847e161c12f905e13bc73960ec1bc69daba4aeccecd7',
   [`${overlay}/bootstrap.yaml.template`]: '71b8a90c63122094b2b163ecf59374302666bd1bb8b4616599739377a3f51125',
-  [`${overlay}/deployment-patch.yaml`]: '68862bd37b82af5a46e7cda79b693303c4bb497b6b979e513d81187fd8f75e19',
+  [`${overlay}/deployment-patch.yaml`]: '6b3110a6abb4fe55ffb824b6b85aae630fd8e78feb8735e768a8395e5a818ed5',
   [`${overlay}/ingress.yaml`]: 'cb8e2adff63dc38d3784c0d6f04948d5d6fce68bd7ac8684d05e1e7a3256f057',
   [`${overlay}/kustomization.yaml`]: 'f79d70a5d895d24873cd8cea40d0837f565fb9d1309c3d666552a57e07239fd3',
   [`${overlay}/network-policy.yaml`]: '90db215c542aceb15206ae81be908fff012d1e22bea30739515acf62a4162015',
