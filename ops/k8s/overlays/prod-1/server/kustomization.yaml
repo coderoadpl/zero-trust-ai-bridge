@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ztab
+commonAnnotations:
+  zero-trust-ai-bridge/source-commit: '0000000000000000000000000000000000000000'
+resources:
+  - namespace.yaml
+  - service-accounts.yaml
+  - config.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - network-policy.yaml
+  - backup-cronjob.yaml
+images:
+  - name: ztab-server
+    newName: registry.example.com/ztab/server
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

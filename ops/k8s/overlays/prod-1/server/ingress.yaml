@@ -1,0 +1,23 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ztab-server
+  labels:
+    app.kubernetes.io/name: ztab-server
+    app.kubernetes.io/part-of: ztab
+spec:
+  ingressClassName: ztab-private
+  tls:
+    - hosts: [ztab.example.com]
+      secretName: ztab-tls
+  rules:
+    - host: ztab.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ztab-server
+                port:
+                  name: http
