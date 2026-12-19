@@ -50,6 +50,23 @@ export const parseAuditAnchorHistory = (contents: string): {
   return { anchors, anchorsSinceLastRestore, last: anchors.at(-1) ?? null, hasRestoreMarker };
 };
 
+const isAuditAnchorRecord = (line: string): boolean => {
+  try {
+    const value: unknown = JSON.parse(line);
+    return auditRestoreMarkerSchema.safeParse(value).success || auditVerifyOutputSchema.safeParse(value).success;
+  } catch {
+    return false;
+  }
+};
+
+export const firstCorruptAuditAnchorLine = (contents: string): number | null => {
+  const index = contents.split('\n').findIndex((line) => line.trim() !== '' && !isAuditAnchorRecord(line));
+  return index === -1 ? null : index + 1;
+};
+
+export const corruptAuditAnchorMessage = (line: number): string =>
+  `audit anchor line ${String(line)} is neither an anchor nor a restore marker; repair the anchor file before starting`;
+
 export const parseLastAuditAnchor = (contents: string): AuditVerifyOutput | null => {
   return parseAuditAnchorHistory(contents).last;
 };

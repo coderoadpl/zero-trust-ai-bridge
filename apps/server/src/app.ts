@@ -796,10 +796,23 @@ const verifiedOwnerRequest = async (deps: AppDeps, c: Context): Promise<boolean>
 const globalRequestBucket = async (deps: AppDeps, c: Context): Promise<GlobalRateLimitBucket> =>
   (await verifiedOwnerRequest(deps, c)) ? 'global_owner_requests_per_minute' : 'global_requests_per_minute';
 
+const probeRoutes = [API_ROUTES.healthLive, API_ROUTES.healthReady];
+const isProbeRequest = (c: Context): boolean => probeRoutes.some((route) => c.req.method === route.method && c.req.path === route.path);
+const readinessReuseMs = 1000;
+
+const sharedReadiness = (deps: AppDeps): (() => ReturnType<typeof readiness>) => {
+  let latest: { at: number; result: ReturnType<typeof readiness> } | undefined;
+  return () => {
+    const at = Date.parse(deps.clock.nowIso());
+    if (latest === undefined || at < latest.at || at - latest.at >= readinessReuseMs) latest = { at, result: readiness(deps) };
+    return latest.result;
+  };
+};
+
 const globalRequestLimitMiddleware = (deps: AppDeps): MiddlewareHandler => {
   const healthWindows = new Map<GlobalRateLimitBucket, { minute: number; count: number }>();
   return async (c, next) => {
-    if (c.req.method === API_ROUTES.healthLive.method && c.req.path === API_ROUTES.healthLive.path) {
+    if (isProbeRequest(c)) {
       await next();
       return;
     }
@@ -912,7 +925,8 @@ export const buildApp = (deps: AppDeps, role: ListenerRole = 'combined') => {
   });
 
   on('healthLive', () => respondWith(healthLiveOutputSchema, liveness(deps)));
-  on('healthReady', async () => respondWith(healthReadyOutputSchema, await readiness(deps)));
+  const probeReadiness = sharedReadiness(deps);
+  on('healthReady', async () => respondWith(healthReadyOutputSchema, await probeReadiness()));
   on('health', async () => respondWith(healthOutputSchema, await healthReport(deps)));
   on('ownerHealth', async (c) => {
     const actor = await resolveActor(c, deps, dummySecretHash);

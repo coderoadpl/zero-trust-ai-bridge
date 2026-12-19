@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { acquireV7ProcessLock } from './v7-process-lock.ts';
+import { acquireV7ProcessLock, type V7ForeignHolderProbe } from './v7-process-lock.ts';
 
 vi.mock('node:fs/promises', { spy: true });
 
@@ -19,16 +19,17 @@ const withVolume = async (test: (directory: string) => Promise<void>) => {
   }
 };
 const bootId = () => readFile('/proc/sys/kernel/random/boot_id', 'utf8');
-const addMarker = async (directory: string, pid: number, boot?: string) => {
+const ownNamespace = async () => (await readlink('/proc/self/ns/pid')).slice(5, -1);
+const foreignNamespace = async () => (await ownNamespace()) === '1' ? '2' : '1';
+const addMarker = async (directory: string, pid: number, boot?: string, namespace?: string, start = '0') => {
   const bootIdValue: string = boot ?? (await bootId()).trim();
-  const namespace = (await readlink('/proc/self/ns/pid')).slice(5, -1);
-  const marker = `.v7-lock-${bootIdValue}.${namespace}.${pid}.0.${randomUUID()}`;
+  const marker = `.v7-lock-${bootIdValue}.${namespace ?? await ownNamespace()}.${pid}.${start}.${randomUUID()}`;
   await mkdir(join(directory, marker));
   return marker;
 };
 
-const acquire = async (directory: string) => {
-  const result = await acquireV7ProcessLock(directory);
+const acquire = async (directory: string, foreignHolderLive?: V7ForeignHolderProbe) => {
+  const result = await acquireV7ProcessLock(directory, foreignHolderLive);
   if (!result.ok) throw new Error(result.error.code);
   return result.value;
 };
@@ -74,5 +75,48 @@ describe('v7 process lock evidence', () => {
     await lease.release();
     await lease.release();
     expect(await readdir(directory)).toEqual([]);
+  }));
+
+  it('never collects a same-boot marker from another PID namespace without a lease probe', () => withVolume(async (directory) => {
+    const marker = await addMarker(directory, 1, undefined, await foreignNamespace());
+    expect(await acquireV7ProcessLock(directory)).toMatchObject({ error: { code: 'conflict' } });
+    expect(await readdir(directory)).toEqual([marker]);
+  }));
+
+  it('lets the lease probe decide a PID 1 marker left by another PID namespace on this boot', () => withVolume(async (directory) => {
+    const marker = await addMarker(directory, 1, undefined, await foreignNamespace(), '42');
+    const live = vi.fn<V7ForeignHolderProbe>().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect(await acquireV7ProcessLock(directory, live)).toMatchObject({ error: { code: 'conflict' } });
+    expect(await readdir(directory)).toEqual([marker]);
+    const lease = await acquire(directory, live);
+    expect(live.mock.calls).toEqual([[marker], [marker]]);
+    expect(await readdir(directory)).toEqual([lease.marker]);
+    await lease.release();
+    expect(await readdir(directory)).toEqual([]);
+  }));
+
+  it('keeps a foreign marker and its own intent clean when the lease probe fails', () => withVolume(async (directory) => {
+    const marker = await addMarker(directory, 7, undefined, await foreignNamespace());
+    await expect(acquireV7ProcessLock(directory, () => Promise.reject(new Error('lease unreadable')))).rejects.toThrow('lease unreadable');
+    expect(await readdir(directory)).toEqual([marker]);
+  }));
+
+  it('consults the lease probe only for foreign PID namespaces on this boot', () => withVolume(async (directory) => {
+    await addMarker(directory, 1, randomUUID(), await foreignNamespace());
+    await addMarker(directory, 1, undefined, undefined, '1');
+    const live = vi.fn<V7ForeignHolderProbe>().mockResolvedValue(true);
+    const lease = await acquire(directory, live);
+    expect(live).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual([lease.marker]);
+    await lease.release();
+  }));
+
+  it('lets only one of two overlapping contenders in the same PID namespace hold the directory', () => withVolume(async (directory) => {
+    const first = await acquire(directory);
+    expect(await acquireV7ProcessLock(directory, () => Promise.resolve(false))).toMatchObject({ error: { code: 'conflict' } });
+    expect(await readdir(directory)).toEqual([first.marker]);
+    await first.release();
+    const second = await acquire(directory);
+    await second.release();
   }));
 });

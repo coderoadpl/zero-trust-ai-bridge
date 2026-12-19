@@ -47,7 +47,15 @@ spec:
       containers:
         - name: plane
           image: registry.example.invalid/ztab/plane@sha256:1111111111111111111111111111111111111111111111111111111111111111
+          startupProbe:
+            httpGet:
+              httpHeaders:
+                - {name: Host, value: kit.example.invalid}
           readinessProbe:
+            httpGet:
+              httpHeaders:
+                - {name: Host, value: kit.example.invalid}
+          livenessProbe:
             httpGet:
               httpHeaders:
                 - {name: Host, value: kit.example.invalid}

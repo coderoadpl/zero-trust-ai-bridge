@@ -73,9 +73,12 @@ const overlayKustomization = (active: boolean) => ({
 });
 const podSecurity = { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: 'RuntimeDefault' } };
 const containerSecurity = { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } };
+const healthProbe = (healthHost: string) => ({ httpGet: { path: '/v7/health', port: 'http', httpHeaders: [{ name: 'Host', value: healthHost }] } });
 const plane = (image: string, healthHost: string) => ({
   name: 'plane', image, imagePullPolicy: 'Always', ports: [{ name: 'http', containerPort: port, protocol: 'TCP' }],
-  readinessProbe: { httpGet: { path: '/v7/health', port: 'http', httpHeaders: [{ name: 'Host', value: healthHost }] } },
+  startupProbe: { ...healthProbe(healthHost), periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 36 },
+  readinessProbe: healthProbe(healthHost),
+  livenessProbe: { ...healthProbe(healthHost), periodSeconds: 20, timeoutSeconds: 5, failureThreshold: 3 },
   resources: { requests: { cpu: '250m', memory: '384Mi' }, limits: { cpu: '500m', memory: '640Mi' } },
   securityContext: containerSecurity,
 });
