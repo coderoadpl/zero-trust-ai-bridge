@@ -60,6 +60,15 @@ every promotion:
   keys.
   `secret-contract.yaml.template` documents the two ExternalSecrets the cluster
   must provide (`ztab-server-env`, `ztab-off-node-backup`) as references only.
+  Each managed Secret has exactly one ExternalSecret, resolved by
+  `spec.target.name`, with explicit `data` keys, `creationPolicy: Owner` and
+  `deletionPolicy: Retain`. `dataFrom`, `template`, any unknown field and any
+  unlisted target Secret are refused.
+- only these resource kinds render: `v1` `Namespace`, `ServiceAccount`,
+  `ConfigMap`, `PersistentVolumeClaim` and `Service`; `apps/v1` `Deployment`;
+  `batch/v1` `CronJob`; `networking.k8s.io/v1` `Ingress` and `NetworkPolicy`.
+  Any other kind or API group, such as a `ReplicationController` or a custom
+  resource, is refused.
 - the overlay is self-contained: no base, no test-cluster reference, no
   templating. It passes the OSS hygiene scanner.
 - the server ConfigMap pins `pglite`, split listeners, `ZTAB_OWNER_ALLOW_REMOTE`

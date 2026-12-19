@@ -185,6 +185,76 @@ describe('prod-1 server overlay policy', () => {
     expect(rules(edit('kustomization.yaml', '  - backup-cronjob.yaml\n', ''))).toEqual(expect.arrayContaining(['workload-inventory']));
   });
 
+  it('refuses every resource kind outside the prod-1 allowlist, even one carrying a pod template', () => {
+    const replicationController: OverlayFile = {
+      name: 'replication-controller.yaml',
+      text: [
+        'apiVersion: v1',
+        'kind: ReplicationController',
+        'metadata:',
+        '  name: ztab-off-node-backup',
+        'spec:',
+        '  replicas: 1',
+        '  selector:',
+        '    app.kubernetes.io/name: ztab-off-node-backup',
+        '  template:',
+        '    metadata:',
+        '      labels:',
+        '        app.kubernetes.io/name: ztab-off-node-backup',
+        '    spec:',
+        '      serviceAccountName: ztab-off-node-backup',
+        '      containers:',
+        '        - name: reader',
+        '          image: ztab-server',
+        '          envFrom:',
+        '            - secretRef:',
+        '                name: ztab-server-env',
+        '',
+      ].join('\n'),
+    };
+    expect(rules(withResource(files, replicationController))).toEqual(expect.arrayContaining(['resource-kinds', 'workload-inventory', 'secret-readers']));
+    expect(rules(edit('service.yaml', 'apiVersion: v1', 'apiVersion: example.com/v1'))).toEqual(['resource-kinds']);
+  });
+
+  it('holds every ExternalSecret in the contract to explicit keys and one Owner target per managed Secret', () => {
+    expect(rules(edit(secretContractFile, '        property: ZTAB_MASTER_KEY\n', '        property: ZTAB_MASTER_KEY\n  dataFrom:\n    - extract:\n        key: "${SERVER_ENV_REMOTE_KEY}"\n'))).toEqual([
+      'secret-contract',
+    ]);
+    const shadow = (creationPolicy: string): string =>
+      [
+        '',
+        '---',
+        'apiVersion: external-secrets.io/v1',
+        'kind: ExternalSecret',
+        'metadata:',
+        '  name: ztab-server-env-extra',
+        '  namespace: ztab',
+        'spec:',
+        '  secretStoreRef:',
+        '    kind: ClusterSecretStore',
+        '    name: "${OWNER_SECRET_STORE}"',
+        '  target:',
+        '    name: ztab-server-env',
+        `    creationPolicy: ${creationPolicy}`,
+        '    deletionPolicy: Retain',
+        '  data:',
+        '    - secretKey: ZTAB_MASTER_KEY',
+        '      remoteRef:',
+        '        key: "${SERVER_ENV_REMOTE_KEY}"',
+        '        property: ZTAB_MASTER_KEY',
+        '',
+      ].join('\n');
+    const appended = (text: string): OverlayFile[] => files.map((file) => (file.name === secretContractFile ? { ...file, text: `${file.text.trimEnd()}${text}` } : file));
+    expect(rules(appended(shadow('Merge')))).toEqual(['secret-contract', 'secret-contract']);
+    expect(rules(appended(shadow('Owner')))).toEqual(['secret-contract']);
+    expect(rules(appended(shadow('Owner').replace('    name: ztab-server-env\n', '    name: ztab-extra\n')))).toEqual(['secret-contract']);
+    expect(rules(edit(secretContractFile, 'creationPolicy: Owner\n    deletionPolicy: Retain\n  data:\n    - secretKey: config.json', 'creationPolicy: Merge\n    deletionPolicy: Retain\n  data:\n    - secretKey: config.json'))).toEqual(['secret-contract']);
+    expect(rules(edit(secretContractFile, '    name: ztab-off-node-backup\n    creationPolicy', '    name: ztab-server-env\n    creationPolicy'))).toEqual(
+      expect.arrayContaining(['secret-contract', 'custody']),
+    );
+    expect(rules(edit(secretContractFile, '    creationPolicy: Owner\n    deletionPolicy: Retain\n  data:\n    - secretKey: ZTAB_MASTER_KEY', '    creationPolicy: Owner\n    deletionPolicy: Retain\n    template:\n      data:\n        GOOGLE_CLIENT_SECRET: x\n  data:\n    - secretKey: ZTAB_MASTER_KEY'))).toEqual(['secret-contract']);
+  });
+
   it('holds every ConfigMap and every resolved ConfigMap reference to the custody rules', () => {
     expect(rules(withResource(files, overridesMap('  ZTAB_HTTP_ADAPTER: real\n')))).toEqual(['custody']);
     expect(rules(withResource(files, overridesMap('  ZTAB_BROKER_URL: https://broker.example.com\n')))).toEqual(['custody']);

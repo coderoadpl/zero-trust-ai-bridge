@@ -224,15 +224,42 @@ const networkPolicySchema = z.looseObject({
   }),
 });
 
-const externalSecretSchema = z.looseObject({
+const externalSecretSchema = z.strictObject({
+  apiVersion: z.literal('external-secrets.io/v1'),
   kind: z.literal('ExternalSecret'),
-  metadata: z.looseObject({ name: z.string() }),
-  spec: z.looseObject({ data: z.array(z.looseObject({ secretKey: z.string() })) }),
+  metadata: z.strictObject({ name: z.string(), namespace: z.string().optional() }),
+  spec: z.strictObject({
+    refreshInterval: z.string().optional(),
+    secretStoreRef: z.strictObject({ kind: z.enum(['ClusterSecretStore', 'SecretStore']), name: z.string() }),
+    target: z.strictObject({ name: z.string(), creationPolicy: z.literal('Owner'), deletionPolicy: z.literal('Retain') }),
+    data: z.array(z.strictObject({ secretKey: z.string(), remoteRef: z.strictObject({ key: z.string(), property: z.string() }) })).min(1),
+  }),
+});
+
+const externalSecretTargetSchema = z.looseObject({
+  metadata: z.looseObject({ name: z.string().optional() }).optional(),
+  spec: z
+    .looseObject({
+      target: z.looseObject({ name: z.string().optional() }).optional(),
+      data: z.array(z.looseObject({ secretKey: z.string().optional() })).optional(),
+    })
+    .optional(),
 });
 
 const configMapSchema = z.looseObject({ data: z.record(z.string(), z.string()).optional(), binaryData: z.unknown().optional() });
 
-const workloadKinds = new Set(['Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob', 'Pod', 'ReplicaSet']);
+const workloadKinds = new Set(['Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob', 'Pod', 'ReplicaSet', 'ReplicationController']);
+const allowedResourceKinds: ReadonlyMap<string, string> = new Map([
+  ['Namespace', 'v1'],
+  ['ServiceAccount', 'v1'],
+  ['ConfigMap', 'v1'],
+  ['PersistentVolumeClaim', 'v1'],
+  ['Service', 'v1'],
+  ['Deployment', 'apps/v1'],
+  ['CronJob', 'batch/v1'],
+  ['Ingress', 'networking.k8s.io/v1'],
+  ['NetworkPolicy', 'networking.k8s.io/v1'],
+]);
 const clusterScopedKinds = new Set(['Namespace', 'ClusterRole', 'ClusterRoleBinding', 'StorageClass', 'PersistentVolume']);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -557,16 +584,32 @@ const validateEgress = (name: string, document: unknown): PolicyViolation[] => {
   return violations;
 };
 
+const managedSecrets: readonly string[] = [...new Set(workloadInventory.flatMap((identity) => identity.secrets))];
+
 const validateSecretContract = (files: readonly OverlayFile[]): PolicyViolation[] => {
   const file = files.find((candidate) => candidate.name === secretContractFile);
   if (file === undefined) return [{ rule: 'custody', detail: `${secretContractFile} is required` }];
-  const serverEnv = parseYamlDocuments(file)
-    .map((document) => externalSecretSchema.safeParse(document))
-    .find((parsed) => parsed.success && parsed.data.metadata.name === serverEnvSecret);
-  const keys = serverEnv?.success === true ? serverEnv.data.spec.data.map((entry) => entry.secretKey) : [];
-  return keys.length === 1 && keys[0] === 'ZTAB_MASTER_KEY'
-    ? []
-    : [{ rule: 'custody', detail: `${serverEnvSecret} may carry ZTAB_MASTER_KEY only; provider and backup credentials live elsewhere` }];
+  const violations: PolicyViolation[] = [];
+  const targets = new Map<string, number>();
+  for (const [index, document] of parseYamlDocuments(file).filter((candidate) => candidate !== null).entries()) {
+    const at = `${secretContractFile} document ${String(index + 1)}`;
+    if (!externalSecretSchema.safeParse(document).success) {
+      violations.push({ rule: 'secret-contract', detail: `${at} must be an ExternalSecret with explicit data keys only, no dataFrom or template, and an Owner/Retain target` });
+    }
+    const loose = externalSecretTargetSchema.safeParse(document);
+    const target = loose.success ? (loose.data.spec?.target?.name ?? loose.data.metadata?.name ?? unnamed) : unnamed;
+    targets.set(target, (targets.get(target) ?? 0) + 1);
+    if (!managedSecrets.includes(target)) violations.push({ rule: 'secret-contract', detail: `${at} targets unlisted Secret ${target}` });
+    const keys = loose.success ? (loose.data.spec?.data ?? []).map((entry) => entry.secretKey ?? unnamed) : [];
+    if (target === serverEnvSecret && (keys.length !== 1 || keys[0] !== 'ZTAB_MASTER_KEY')) {
+      violations.push({ rule: 'custody', detail: `${serverEnvSecret} may carry ZTAB_MASTER_KEY only; provider and backup credentials live elsewhere` });
+    }
+  }
+  for (const secret of managedSecrets) {
+    const count = targets.get(secret) ?? 0;
+    if (count !== 1) violations.push({ rule: 'secret-contract', detail: `Secret ${secret} must be targeted by exactly one ExternalSecret (found ${String(count)})` });
+  }
+  return violations;
 };
 
 const validateDocuments = (rendered: RenderedOverlay): PolicyViolation[] => {
@@ -582,6 +625,9 @@ const validateDocuments = (rendered: RenderedOverlay): PolicyViolation[] => {
   let restrictedNamespace = false;
   for (const { document, resource } of resources) {
     const name = `${resource.kind}/${resource.metadata.name}`;
+    if (allowedResourceKinds.get(resource.kind) !== resource.apiVersion) {
+      violations.push({ rule: 'resource-kinds', detail: `${resource.apiVersion} ${name} is not an allowed prod-1 resource kind` });
+    }
     if (resource.kind === 'Secret') violations.push({ rule: 'no-secret-objects', detail: `${name} must come from the secret contract` });
     if (resource.kind === 'Namespace') {
       const labels = resource.metadata.labels ?? {};
