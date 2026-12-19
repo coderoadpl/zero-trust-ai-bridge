@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 
-import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { PgliteDatabase } from 'drizzle-orm/pglite';
 import { z } from 'zod';
@@ -27,14 +27,24 @@ import {
 import type {
   AuditAppendInput,
   AuditEventPlaintext,
+  EncryptionContext,
   EncryptorPort,
   GoogleConnectionPlaintext,
   HasherPort,
+  KeyRotationCounts,
   LedgerRepositories,
   OperationRecordPlaintext,
   StatusEventPublisher,
 } from '#core/server/index.js';
 
+import {
+  accessTokenContext,
+  auditPayloadContext,
+  emptyKeyRotationCounts,
+  operationContext,
+  refreshTokenContext,
+  rewriteEncryptedBlobsWithin,
+} from './encrypted-columns.js';
 import * as schema from './schema.js';
 import { createReleaseRepository, purgeSettledReleasePayloadsWithin } from './release-repository.js';
 import { createSecretRepository } from './secret-repository.js';
@@ -43,18 +53,15 @@ import { afterCommit, noStatusEvents } from './status-events.js';
 type LedgerDb = PgliteDatabase<typeof schema> | NodePgDatabase<typeof schema>;
 type ExecutionLockResult<Output> = { ok: true; value: Output } | { ok: false; reason: 'conflict' };
 type ExecutionLocker = <Output>(projectId: string, run: () => Promise<Output>) => Promise<ExecutionLockResult<Output>>;
-type KeyRotationCounts = LedgerRepositories['maintenance'] extends { countEncryptedBlobs: () => Promise<infer Counts> }
-  ? Counts
-  : never;
 
-const nullableCiphertext = (encryptor: EncryptorPort, value: JsonValue | null) =>
-  value === null ? null : encryptor.encryptJson(value);
+const nullableCiphertext = (encryptor: EncryptorPort, value: JsonValue | null, context: EncryptionContext) =>
+  value === null ? null : encryptor.encryptJson(value, context);
 
-const nullablePlaintext = (encryptor: EncryptorPort, value: EncryptedBlob | null) =>
-  value === null ? null : encryptor.decryptJson(value);
+const nullablePlaintext = (encryptor: EncryptorPort, value: EncryptedBlob | null, context: EncryptionContext) =>
+  value === null ? null : encryptor.decryptJson(value, context);
 
-const decryptedString = (encryptor: EncryptorPort, value: EncryptedBlob): string =>
-  z.string().parse(encryptor.decryptJson(value));
+const decryptedString = (encryptor: EncryptorPort, value: EncryptedBlob, context: EncryptionContext): string =>
+  z.string().parse(encryptor.decryptJson(value, context));
 
 const iso = (value: string): string => new Date(value).toISOString();
 
@@ -105,19 +112,6 @@ const computePayloadHash = (hasher: HasherPort, payload: JsonValue): string =>
 const computeAuditHash = (hasher: HasherPort, event: Omit<AuditEventPlaintext, 'payload' | 'hash'>): string =>
   hasher.sha256Hex(`${event.prevHash}${canonicalize(auditHashInput(event))}`);
 
-const emptyKeyRotationCounts = (): KeyRotationCounts => ({
-  googleConnectionRefreshTokens: 0,
-  googleConnectionAccessTokens: 0,
-  operationInputs: 0,
-  operationPreStates: 0,
-  operationPreviews: 0,
-  operationResultPreviews: 0,
-  operationResults: 0,
-  auditPayloads: 0,
-  secretValues: 0,
-  total: 0,
-});
-
 const addCount = (counts: KeyRotationCounts, key: Exclude<keyof KeyRotationCounts, 'total'>, present: boolean): void => {
   if (!present) return;
   counts[key] += 1;
@@ -146,9 +140,11 @@ const connectionFromRow = (
     accountEmail: encrypted.accountEmail,
     providers: encrypted.providers,
     grantedScopes: encrypted.grantedScopes,
-    refreshToken: decryptedString(encryptor, encrypted.refreshTokenCipher),
+    refreshToken: decryptedString(encryptor, encrypted.refreshTokenCipher, refreshTokenContext(encrypted.id)),
     accessToken:
-      encrypted.accessTokenCipher === null ? null : decryptedString(encryptor, encrypted.accessTokenCipher),
+      encrypted.accessTokenCipher === null
+        ? null
+        : decryptedString(encryptor, encrypted.accessTokenCipher, accessTokenContext(encrypted.id)),
     accessTokenExpiresAt: encrypted.accessTokenExpiresAt,
     status: encrypted.status,
     refreshTokenIssuedAt: encrypted.refreshTokenIssuedAt,
@@ -199,16 +195,16 @@ const operationRecordFromRow = (
     operationId: encrypted.operationId,
     kind: encrypted.kind,
     clientRef: encrypted.clientRef,
-    input: nullablePlaintext(encryptor, encrypted.input),
+    input: nullablePlaintext(encryptor, encrypted.input, operationContext('input', encrypted.id)),
     inputHash: encrypted.inputHash,
     status: encrypted.status,
-    preState: nullablePlaintext(encryptor, encrypted.preState),
+    preState: nullablePlaintext(encryptor, encrypted.preState, operationContext('preState', encrypted.id)),
     preStateHash: encrypted.preStateHash,
     preStatePurgedAt: encrypted.preStatePurgedAt,
-    preview: nullablePlaintext(encryptor, encrypted.preview),
+    preview: nullablePlaintext(encryptor, encrypted.preview, operationContext('preview', encrypted.id)),
     previewedAt: encrypted.previewedAt,
-    resultPreview: nullablePlaintext(encryptor, encrypted.resultPreview),
-    result: nullablePlaintext(encryptor, encrypted.result),
+    resultPreview: nullablePlaintext(encryptor, encrypted.resultPreview, operationContext('resultPreview', encrypted.id)),
+    result: nullablePlaintext(encryptor, encrypted.result, operationContext('result', encrypted.id)),
     error: encrypted.error,
     attempts: encrypted.attempts,
     undoesOperationId: encrypted.undoesOperationId,
@@ -242,7 +238,7 @@ const auditEventFromRow = (
     action: encrypted.action,
     subject: encrypted.subject,
     callKind: encrypted.callKind,
-    payload: encrypted.payload === null ? null : encryptor.decryptJson(encrypted.payload),
+    payload: encrypted.payload === null ? null : encryptor.decryptJson(encrypted.payload, auditPayloadContext(encrypted.id)),
     payloadHash: encrypted.payloadHash,
     prevHash: encrypted.prevHash,
     hash: encrypted.hash,
@@ -298,16 +294,16 @@ export const createLedgerRepositories = (
         operationId: record.operationId,
         kind: record.kind,
         clientRef: record.clientRef,
-        input: nullableCiphertext(encryptor, record.input),
+        input: nullableCiphertext(encryptor, record.input, operationContext('input', record.id)),
         inputHash: record.inputHash,
         status: record.status,
-        preState: nullableCiphertext(encryptor, record.preState),
+        preState: nullableCiphertext(encryptor, record.preState, operationContext('preState', record.id)),
         preStateHash: record.preStateHash,
         preStatePurgedAt: record.preStatePurgedAt,
-        preview: nullableCiphertext(encryptor, record.preview),
+        preview: nullableCiphertext(encryptor, record.preview, operationContext('preview', record.id)),
         previewedAt: record.previewedAt,
-        resultPreview: nullableCiphertext(encryptor, record.resultPreview),
-        result: nullableCiphertext(encryptor, record.result),
+        resultPreview: nullableCiphertext(encryptor, record.resultPreview, operationContext('resultPreview', record.id)),
+        result: nullableCiphertext(encryptor, record.result, operationContext('result', record.id)),
         error: record.error,
         attempts: record.attempts,
         undoesOperationId: record.undoesOperationId,
@@ -344,7 +340,8 @@ export const createLedgerRepositories = (
         action: appendEvent.action,
         subject: appendEvent.subject,
         callKind: appendEvent.callKind,
-        payload: appendEvent.payload === null ? null : encryptor.encryptJson(appendEvent.payload),
+        payload:
+          appendEvent.payload === null ? null : encryptor.encryptJson(appendEvent.payload, auditPayloadContext(appendEvent.id)),
         payloadHash: appendEvent.payloadHash,
         prevHash: appendEvent.prevHash,
         hash,
@@ -405,72 +402,11 @@ export const createLedgerRepositories = (
     return [...kids].sort();
   };
 
-  const rotateBlob = (target: EncryptorPort, value: EncryptedBlob): EncryptedBlob =>
-    target.encryptJson(encryptor.decryptJson(value));
-
-  const rotateNullableBlob = (target: EncryptorPort, value: EncryptedBlob | null): EncryptedBlob | null =>
-    value === null ? null : rotateBlob(target, value);
-
-  const rotateEncryptedBlobsWithin = async (tx: LedgerDb, target: EncryptorPort): Promise<KeyRotationCounts> => {
-    const counts = emptyKeyRotationCounts();
-    const connections = await tx.select().from(schema.googleConnections);
-    for (const row of connections) {
-      await tx
-        .update(schema.googleConnections)
-        .set({
-          refreshTokenCipher: rotateBlob(target, row.refreshTokenCipher),
-          accessTokenCipher: rotateNullableBlob(target, row.accessTokenCipher),
-        })
-        .where(eq(schema.googleConnections.id, row.id));
-      addCount(counts, 'googleConnectionRefreshTokens', true);
-      addCount(counts, 'googleConnectionAccessTokens', row.accessTokenCipher !== null);
-    }
-    const operations = await tx.select().from(schema.operationRecords);
-    for (const row of operations) {
-      await tx
-        .update(schema.operationRecords)
-        .set({
-          input: rotateNullableBlob(target, row.input),
-          preState: rotateNullableBlob(target, row.preState),
-          preview: rotateNullableBlob(target, row.preview),
-          resultPreview: rotateNullableBlob(target, row.resultPreview),
-          result: rotateNullableBlob(target, row.result),
-        })
-        .where(eq(schema.operationRecords.id, row.id));
-      addCount(counts, 'operationInputs', row.input !== null);
-      addCount(counts, 'operationPreStates', row.preState !== null);
-      addCount(counts, 'operationPreviews', row.preview !== null);
-      addCount(counts, 'operationResultPreviews', row.resultPreview !== null);
-      addCount(counts, 'operationResults', row.result !== null);
-    }
-    const audit = await tx.select().from(schema.auditEvents);
-    for (const row of audit) {
-      await tx
-        .update(schema.auditEvents)
-        .set({ payload: rotateNullableBlob(target, row.payload) })
-        .where(eq(schema.auditEvents.id, row.id));
-      addCount(counts, 'auditPayloads', row.payload !== null);
-    }
-    const secretVersions = await tx
-      .select()
-      .from(schema.secretVersions)
-      .where(isNotNull(schema.secretVersions.valueCipher))
-      .for('update');
-    for (const row of secretVersions) {
-      await tx
-        .update(schema.secretVersions)
-        .set({ valueCipher: rotateNullableBlob(target, row.valueCipher) })
-        .where(
-          and(
-            eq(schema.secretVersions.secretId, row.secretId),
-            eq(schema.secretVersions.version, row.version),
-            isNotNull(schema.secretVersions.valueCipher),
-          ),
-        );
-      addCount(counts, 'secretValues', true);
-    }
-    return counts;
-  };
+  const rotateEncryptedBlobsWithin = (tx: LedgerDb, target: EncryptorPort): Promise<KeyRotationCounts> =>
+    rewriteEncryptedBlobsWithin(tx, {
+      selects: () => true,
+      rewrite: (blob, context) => target.encryptJson(encryptor.decryptJson(blob, context), context),
+    });
 
   return {
   googleConnections: {
@@ -483,8 +419,8 @@ export const createLedgerRepositories = (
           accountEmail: connection.accountEmail,
           providers: connection.providers,
           grantedScopes: connection.grantedScopes,
-          refreshTokenCipher: encryptor.encryptJson(connection.refreshToken),
-          accessTokenCipher: nullableCiphertext(encryptor, connection.accessToken),
+          refreshTokenCipher: encryptor.encryptJson(connection.refreshToken, refreshTokenContext(connection.id)),
+          accessTokenCipher: nullableCiphertext(encryptor, connection.accessToken, accessTokenContext(connection.id)),
           accessTokenExpiresAt: connection.accessTokenExpiresAt,
           status: connection.status,
           refreshTokenIssuedAt: connection.refreshTokenIssuedAt ?? connection.createdAt,
@@ -515,8 +451,8 @@ export const createLedgerRepositories = (
         .set({
           accountEmail: input.accountEmail,
           grantedScopes: [...input.grantedScopes],
-          refreshTokenCipher: encryptor.encryptJson(input.refreshToken),
-          accessTokenCipher: encryptor.encryptJson(input.accessToken),
+          refreshTokenCipher: encryptor.encryptJson(input.refreshToken, refreshTokenContext(input.id)),
+          accessTokenCipher: encryptor.encryptJson(input.accessToken, accessTokenContext(input.id)),
           accessTokenExpiresAt: input.accessTokenExpiresAt,
           status: 'active',
           refreshTokenIssuedAt: input.reconnectedAt,
@@ -531,7 +467,7 @@ export const createLedgerRepositories = (
       const rows = await db
         .update(schema.googleConnections)
         .set({
-          accessTokenCipher: encryptor.encryptJson(input.accessToken),
+          accessTokenCipher: encryptor.encryptJson(input.accessToken, accessTokenContext(input.id)),
           accessTokenExpiresAt: input.accessTokenExpiresAt,
           lastRefreshedAt: input.refreshedAt,
         })
@@ -553,7 +489,7 @@ export const createLedgerRepositories = (
       const rows = await db
         .update(schema.googleConnections)
         .set({
-          refreshTokenCipher: encryptor.encryptJson(''),
+          refreshTokenCipher: encryptor.encryptJson('', refreshTokenContext(id)),
           accessTokenCipher: null,
           accessTokenExpiresAt: null,
           status: 'revoked',
@@ -814,16 +750,16 @@ export const createLedgerRepositories = (
           operationId: record.operationId,
           kind: record.kind,
           clientRef: record.clientRef,
-          input: nullableCiphertext(encryptor, record.input),
+          input: nullableCiphertext(encryptor, record.input, operationContext('input', record.id)),
           inputHash: record.inputHash,
           status: record.status,
-          preState: nullableCiphertext(encryptor, record.preState),
+          preState: nullableCiphertext(encryptor, record.preState, operationContext('preState', record.id)),
           preStateHash: record.preStateHash,
           preStatePurgedAt: record.preStatePurgedAt,
-          preview: nullableCiphertext(encryptor, record.preview),
+          preview: nullableCiphertext(encryptor, record.preview, operationContext('preview', record.id)),
           previewedAt: record.previewedAt,
-          resultPreview: nullableCiphertext(encryptor, record.resultPreview),
-          result: nullableCiphertext(encryptor, record.result),
+          resultPreview: nullableCiphertext(encryptor, record.resultPreview, operationContext('resultPreview', record.id)),
+          result: nullableCiphertext(encryptor, record.result, operationContext('result', record.id)),
           error: record.error,
           attempts: record.attempts,
           undoesOperationId: record.undoesOperationId,
@@ -861,16 +797,16 @@ export const createLedgerRepositories = (
             operationId: record.operationId,
             kind: record.kind,
             clientRef: record.clientRef,
-            input: nullableCiphertext(encryptor, record.input),
+            input: nullableCiphertext(encryptor, record.input, operationContext('input', record.id)),
             inputHash: record.inputHash,
             status: record.status,
-            preState: nullableCiphertext(encryptor, record.preState),
+            preState: nullableCiphertext(encryptor, record.preState, operationContext('preState', record.id)),
             preStateHash: record.preStateHash,
             preStatePurgedAt: record.preStatePurgedAt,
-            preview: nullableCiphertext(encryptor, record.preview),
+            preview: nullableCiphertext(encryptor, record.preview, operationContext('preview', record.id)),
             previewedAt: record.previewedAt,
-            resultPreview: nullableCiphertext(encryptor, record.resultPreview),
-            result: nullableCiphertext(encryptor, record.result),
+            resultPreview: nullableCiphertext(encryptor, record.resultPreview, operationContext('resultPreview', record.id)),
+            result: nullableCiphertext(encryptor, record.result, operationContext('result', record.id)),
             error: record.error,
             attempts: record.attempts,
             undoesOperationId: record.undoesOperationId,
@@ -929,7 +865,7 @@ export const createLedgerRepositories = (
       const rows = await db
         .update(schema.operationRecords)
         .set({
-          preview: encryptor.encryptJson(input.preview),
+          preview: encryptor.encryptJson(input.preview, operationContext('preview', input.operationRecordId)),
           previewedAt: input.previewedAt,
           preStateHash: input.preStateHash,
         })
@@ -941,7 +877,9 @@ export const createLedgerRepositories = (
     storeResultPreview: async (input) => {
       const rows = await db
         .update(schema.operationRecords)
-        .set({ resultPreview: encryptor.encryptJson(input.resultPreview) })
+        .set({
+          resultPreview: encryptor.encryptJson(input.resultPreview, operationContext('resultPreview', input.operationRecordId)),
+        })
         .where(eq(schema.operationRecords.id, input.operationRecordId))
         .returning();
       const row = optionalRow(rows);
@@ -982,7 +920,7 @@ export const createLedgerRepositories = (
           .update(schema.operationRecords)
           .set({
             status: input.toStatus,
-            preState: nullableCiphertext(encryptor, input.preState),
+            preState: nullableCiphertext(encryptor, input.preState, operationContext('preState', input.recordId)),
             preStateHash: input.preStateHash,
             attempts: recordRow.attempts + 1,
             startedAt: input.startedAt,
@@ -1001,7 +939,7 @@ export const createLedgerRepositories = (
             input.outcome.ok
               ? {
                   status: input.successStatus,
-                  result: encryptor.encryptJson(input.outcome.result),
+                  result: encryptor.encryptJson(input.outcome.result, operationContext('result', input.recordId)),
                   error: null,
                   finishedAt: input.finishedAt,
                 }
@@ -1102,7 +1040,7 @@ export const createLedgerRepositories = (
             input.outcome.ok
               ? {
                   status: input.successUndoStatus,
-                  result: encryptor.encryptJson(input.outcome.result),
+                  result: encryptor.encryptJson(input.outcome.result, operationContext('result', input.undoRecordId)),
                   error: null,
                   finishedAt: input.finishedAt,
                 }
@@ -1197,7 +1135,7 @@ export const createLedgerRepositories = (
         }
         if (encrypted.payload !== null) {
           try {
-            const payload = encryptor.decryptJson(encrypted.payload);
+            const payload = encryptor.decryptJson(encrypted.payload, auditPayloadContext(encrypted.id));
             const expectedPayloadHash = computePayloadHash(hasher, payload);
             if (encrypted.payloadHash !== expectedPayloadHash) {
               return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'payload_hash_mismatch' }));

@@ -13,10 +13,10 @@ import { createAesGcmEncryptor, createRotatingAesGcmEncryptor, keyIdForMasterKey
 import { sha256Hasher } from '#adapters/crypto/hasher.js';
 import { scryptSecretHasher } from '#adapters/crypto/secret-hasher.js';
 import { createDb } from '#adapters/db/client.js';
-import { assertCurrentMigrations } from '#adapters/db/migrate.js';
+import { assertCurrentMigrations, assertNoLegacyCiphertext } from '#adapters/db/migrate.js';
 import { re2PatternEngine } from '#adapters/regex/re2js.js';
 import { publicAddressPolicy, type AddressPolicy } from '#adapters/http/address-policy.js';
-import { createBrokerClient } from '#adapters/http/broker-client.js';
+import { createBrokerClient, loadBrokerCallerToken } from '#adapters/http/broker-client.js';
 import { createWebsocketOperation, createWebsocketPermits } from '#adapters/http/operations/websocket.js';
 import { createWebsocketEgress, type WebsocketLimits } from '#adapters/http/websocket-egress.js';
 
@@ -737,9 +737,17 @@ export const compose = async (env: ServerEnv, overrides: CompositionOverrides = 
     env.ZTAB_NOTIFY_WEBHOOK_URL === undefined || env.ZTAB_NOTIFY_WEBHOOK_SECRET_FILE === undefined
       ? null
       : await loadNotificationSecret(env.ZTAB_NOTIFY_WEBHOOK_SECRET_FILE);
+  const brokerCallerToken =
+    env.ZTAB_BROKER_URL === undefined || env.ZTAB_BROKER_TOKEN_FILE === undefined
+      ? null
+      : await loadBrokerCallerToken(env.ZTAB_BROKER_TOKEN_FILE);
   const eventBus = createInProcessEventBus();
   const db = await createDb(env, encryptor, sha256Hasher, { events: eventBus });
   const migrationsHead = await assertCurrentMigrations(db).catch(async (cause: unknown) => {
+    await db.close();
+    throw cause;
+  });
+  await assertNoLegacyCiphertext(db).catch(async (cause: unknown) => {
     await db.close();
     throw cause;
   });
@@ -767,7 +775,8 @@ export const compose = async (env: ServerEnv, overrides: CompositionOverrides = 
     maxRequestBytes: env.ZTAB_HTTP_MAX_REQUEST_BYTES,
     maxPreviewChars: env.ZTAB_HTTP_PREVIEW_MAX_CHARS,
   });
-  const broker = env.ZTAB_BROKER_URL === undefined ? null : createBrokerClient(env.ZTAB_BROKER_URL);
+  const broker =
+    env.ZTAB_BROKER_URL === undefined || brokerCallerToken === null ? null : createBrokerClient(env.ZTAB_BROKER_URL, brokerCallerToken);
   const websocketPermits = createWebsocketPermits();
   const websocketLimits = {
     maxFrameBytes: env.ZTAB_WS_MAX_FRAME_BYTES, handshakeMs: env.ZTAB_WS_HANDSHAKE_TIMEOUT_MS,

@@ -445,7 +445,7 @@ export default tseslint.config(
       'boundaries/no-unknown': 'error',
       'no-restricted-syntax': restrictedSyntax(
         {
-          selector: ':matches(ImportDeclaration, ExportNamedDeclaration, ExportAllDeclaration)[source]:not([source.value=/^(node:(http|tls|util|net|fs\\/promises)|\\.\\/[^/]+\\.ts)$/])',
+          selector: ':matches(ImportDeclaration, ExportNamedDeclaration, ExportAllDeclaration)[source]:not([source.value=/^(node:(crypto|http|tls|util|net|fs\\/promises)|\\.\\/[^/]+\\.ts)$/])',
           message: 'The broker runtime imports only its own modules and approved node: builtins.'
         },
         { selector: 'ImportExpression', message: LOADER_MESSAGE },

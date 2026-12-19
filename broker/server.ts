@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -6,6 +7,8 @@ const RESPONSE_LIMIT = 256 * 1024;
 const ENTITY = /^[a-z0-9_]+\.[a-z0-9_]+$/u;
 const SEGMENT = /^[a-z0-9_]+$/u;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const CALLER_TOKEN = /^[\x21-\x7e]{32,512}$/u;
+const BEARER = /^Bearer ([\x21-\x7e]{1,512})$/u;
 
 interface Projection { [key: string]: true | Projection }
 type JsonRecord = Record<string, unknown>;
@@ -29,6 +32,7 @@ interface BrokerOptions {
   commit: string;
   exchange: (request: ProviderRequest) => Promise<{ ok: boolean; body: AsyncIterable<Uint8Array> | null; close?: () => void }>;
   providerToken?: string;
+  callerToken: string;
 }
 
 const record = (value: unknown): value is JsonRecord => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -134,6 +138,21 @@ const sendError = (res: ServerResponse, status: number, error: string): void => 
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error }));
 };
 
+export const callerTokenValid = (token: string): boolean => CALLER_TOKEN.test(token);
+
+const digest = (value: string) => createHash('sha256').update(value, 'utf8').digest();
+
+const callerAuthorized = (req: IncomingMessage, expected: Buffer): boolean => {
+  const presented = BEARER.exec(req.headers.authorization ?? '')?.[1];
+  return timingSafeEqual(digest(presented ?? ''), expected) && presented !== undefined;
+};
+
+const refuseCaller = (res: ServerResponse): void => {
+  res.setHeader('connection', 'close');
+  res.setHeader('www-authenticate', 'Bearer');
+  sendError(res, 401, 'unauthorized');
+};
+
 const candidates = async (req: IncomingMessage, catalogue: readonly Tuple[], res: ServerResponse) => {
   try {
     if (Number(req.headers['content-length']) > REQUEST_LIMIT) throw new BodyLimit();
@@ -177,10 +196,13 @@ const scopedResult = (data: unknown, tuples: readonly Tuple[], first: Tuple, pro
 };
 
 export const createBroker = (options: BrokerOptions) => {
+  if (!callerTokenValid(options.callerToken)) throw new Error('Invalid caller token');
   const commit = COMMIT.test(options.commit) ? options.commit : null;
+  const expectedCaller = digest(options.callerToken);
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method === 'GET' && req.url === '/health') { send(res, 200, { commit }); return; }
     if (req.method !== 'POST' || req.url !== '/call') { sendError(res, 404, 'not_found'); return; }
+    if (!callerAuthorized(req, expectedCaller)) { refuseCaller(res); return; }
     const tuples = await candidates(req, options.catalogue, res);
     if (res.writableEnded) return;
     const first = tuples[0];

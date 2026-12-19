@@ -71,6 +71,7 @@ const serverEnvObjectSchema = z
       const url = new URL(value);
       return (url.protocol === "http:" || url.protocol === "https:") && url.href === `${url.origin}/`;
     }, "ZTAB_BROKER_URL must be an HTTP origin").optional()),
+    ZTAB_BROKER_TOKEN_FILE: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
     ZTAB_HTTP_ADAPTER: z.preprocess(emptyToUndefined, z.enum(['real', 'fake']).default('real')),
     ZTAB_FAKE_HTTP_CALL_LOG: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
     ZTAB_FAKE_HTTP_STATE_FILE: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
@@ -186,6 +187,10 @@ export const serverEnvSchema = serverEnvObjectSchema
   .refine((env) => env.ZTAB_NOTIFY_WEBHOOK_URL === undefined || env.ZTAB_NOTIFY_WEBHOOK_SECRET_FILE !== undefined, {
     message: 'ZTAB_NOTIFY_WEBHOOK_SECRET_FILE is required when ZTAB_NOTIFY_WEBHOOK_URL is set',
     path: ['ZTAB_NOTIFY_WEBHOOK_SECRET_FILE'],
+  })
+  .refine((env) => env.ZTAB_BROKER_URL === undefined || env.ZTAB_BROKER_TOKEN_FILE !== undefined, {
+    message: 'ZTAB_BROKER_TOKEN_FILE is required when ZTAB_BROKER_URL is set',
+    path: ['ZTAB_BROKER_TOKEN_FILE'],
   })
   .refine((env) => eventStreamLimitsFrom(env).idleSeconds >= 2 * eventStreamLimitsFrom(env).heartbeatSeconds, {
     message: 'ZTAB_EVENTS_IDLE_SECONDS must be at least twice ZTAB_EVENTS_HEARTBEAT_SECONDS',

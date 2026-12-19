@@ -15,6 +15,7 @@ import type { AuditAppendInput, EncryptorPort } from '#core/server/index.js';
 import { serverEnvSchema } from '#core/server/index.js';
 
 import { createDb, type DbHandle } from './client.js';
+import { secretValueContext } from './encrypted-columns.js';
 import { releaseLifecycleRepositorySuite, releaseProfileRepositorySuite, releaseRepositorySuite } from './release-repository-suite.js';
 import { repositorySuite, secretRepositorySuite } from './repository-suite.js';
 
@@ -326,7 +327,7 @@ describe('cross-process contention on Postgres', () => {
             )
           ).rows,
         );
-      expect(target.decryptJson(stored[1].value_cipher)).toMatchObject({
+      expect(target.decryptJson(stored[1].value_cipher, secretValueContext(keptId, 1))).toMatchObject({
         secretId: keptId,
         value: 'planted-race-value-kept',
       });
