@@ -58,7 +58,7 @@ export const emptyKeyRotationCounts = (): KeyRotationCounts => ({
   total: 0,
 });
 
-export interface EncryptedBlobRewrite {
+interface EncryptedBlobRewrite {
   selects: (blob: EncryptedBlob) => boolean;
   rewrite?: (blob: EncryptedBlob, context: EncryptionContext) => EncryptedBlob;
 }

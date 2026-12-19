@@ -288,8 +288,21 @@ runs only through the migration entry with the explicit argv flag
 persist in deployment config). It decrypts each `v: 1` blob under its key id and
 reseals it as `v: 2` under the current key, bound to the row it sits in, inside one
 transaction. That upgrade trusts the legacy row placement, so run it once on a
-database whose integrity you accept; afterwards a row swap is detected. Restoring
-a pre-cutover backup needs the same flagged migration before the server starts.
+database whose integrity you accept; afterwards a row swap is detected.
+
+A pre-cutover backup is restored through the offline restore entry with the same
+argv flag, for example
+`pnpm run restore -- --from <backup-dir> --apply --upgrade-legacy-ciphertext`.
+Without the flag restore refuses an archive that holds `v: 1` envelopes with a
+`conflict` (exit 6) and changes nothing. With it, restore checks the manifest MAC
+and archive hash as usual, upgrades the scratch copy in one transaction, and only
+then verifies the audit chain, the manifest head and the anchors before it moves
+the copy into place, so the restored directory boots with `v: 2` envelopes only. A
+`v: 1` blob that fails authentication or names an unknown key id aborts the
+upgrade, and a payload moved between audit rows or a broken hash chain fails the
+chain check; each leaves the data directory and anchor untouched. Backup creation
+keeps verifying archives without the flag, so a `v: 1` database cannot be backed
+up again until it has been upgraded.
 
 **Residual risk.** The copy still reveals metadata: how many operations, of
 which operation ids, at which times, against which credential. An attacker who
