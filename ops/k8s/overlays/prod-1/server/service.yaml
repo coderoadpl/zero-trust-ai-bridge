@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ztab-server
+  labels:
+    app.kubernetes.io/name: ztab-server
+    app.kubernetes.io/part-of: ztab
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: ztab-server
+  ports:
+    - name: http
+      port: 47310
+      targetPort: http
+      protocol: TCP
