@@ -1,22 +1,39 @@
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createCipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
+import { sql } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { createAesGcmEncryptor, keyIdForMasterKey } from '#adapters/crypto/encryptor.js';
 import { sha256Hasher } from '#adapters/crypto/hasher.js';
-import { createDb } from '#adapters/db/client.js';
-import { auditAnchorLine, backupManifestSchema, parseAuditAnchorHistory, type BackupCreateOutput } from '#core/contract/index.js';
-import { ok } from '#core/domain/index.js';
-import { serverEnvSchema, type LedgerRepositories, type ReleaseAuditFactory, type ServerEnv } from '#core/server/index.js';
+import { createDb, type DbHandle } from '#adapters/db/client.js';
+import { accessTokenContext, auditPayloadContext, refreshTokenContext, secretValueContext } from '#adapters/db/encrypted-columns.js';
+import {
+  auditAnchorLine,
+  backupManifestSchema,
+  EXIT_CODE_BY_ERROR_CODE,
+  backupManifestV2UnsignedSchema,
+  parseAuditAnchorHistory,
+  type BackupCreateOutput,
+} from '#core/contract/index.js';
+import { canonicalize, EncryptedBlobSchema, ok, type EncryptedBlob, type JsonValue } from '#core/domain/index.js';
+import {
+  serverEnvSchema,
+  type EncryptionContext,
+  type EncryptorPort,
+  type LedgerRepositories,
+  type ReleaseAuditFactory,
+  type ServerEnv,
+} from '#core/server/index.js';
 
 import { syncAuditAnchor } from './anchor.js';
-import { backupPort, pgliteArchiveHead } from './composition.js';
+import { backupPort, compose, pgliteArchiveHead } from './composition.js';
 import { restore, restoreReleaseWarnings, restoreSecretWarnings } from './restore.js';
 import { serverLockPath } from './server-lock.js';
 
@@ -1000,4 +1017,257 @@ it.each(['nonempty', 'missing', 'file', 'outside', 'dry-run', 'missing-argument'
   });
   expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: expectedError[mode] } });
   expect(existsSync(join(root, 'db'))).toBe(false);
+});
+
+const legacyBlob = (plaintext: JsonValue, key = masterKey): EncryptedBlob => {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', Buffer.from(key, 'base64'), iv);
+  const ct = Buffer.concat([cipher.update(JSON.stringify(plaintext), 'utf8'), cipher.final()]);
+  return { v: 1, kid: keyIdForMasterKey(key), iv: iv.toString('base64'), ct: ct.toString('base64'), tag: cipher.getAuthTag().toString('base64') };
+};
+
+const encryptedCellsSchema = z.object({
+  rows: z.array(z.object({ id: z.string(), version: z.number().nullable(), blob: EncryptedBlobSchema })),
+});
+
+type EncryptedCell = 'audit' | 'secret' | 'refresh' | 'access';
+
+const encryptedCellQueries: Record<EncryptedCell, ReturnType<typeof sql>> = {
+  audit: sql`select id::text as id, null::int as version, payload as blob from audit_events where payload is not null order by seq`,
+  secret: sql`select secret_id::text as id, version, value_cipher as blob from secret_versions where value_cipher is not null order by secret_id, version`,
+  refresh: sql`select id::text as id, null::int as version, refresh_token_cipher as blob from google_connections order by id`,
+  access: sql`select id::text as id, null::int as version, access_token_cipher as blob from google_connections where access_token_cipher is not null order by id`,
+};
+
+const encryptedCellContext = (cell: EncryptedCell, id: string, version: number | null): EncryptionContext => {
+  if (cell === 'audit') return auditPayloadContext(id);
+  if (cell === 'refresh') return refreshTokenContext(id);
+  if (cell === 'access') return accessTokenContext(id);
+  return secretValueContext(id, version ?? 0);
+};
+
+const writeEncryptedCell = (db: Pick<DbHandle, 'execute'>, cell: EncryptedCell, id: string, version: number | null, blob: EncryptedBlob) => {
+  const json = JSON.stringify(blob);
+  if (cell === 'audit') return db.execute(sql`update audit_events set payload = ${json}::jsonb where id = ${id}`);
+  if (cell === 'refresh') return db.execute(sql`update google_connections set refresh_token_cipher = ${json}::jsonb where id = ${id}`);
+  if (cell === 'access') return db.execute(sql`update google_connections set access_token_cipher = ${json}::jsonb where id = ${id}`);
+  return db.execute(sql`update secret_versions set value_cipher = ${json}::jsonb where secret_id = ${id} and version = ${version ?? 0}`);
+};
+
+const encryptedCells = async (db: Pick<DbHandle, 'execute'>, cell: EncryptedCell) =>
+  encryptedCellsSchema.parse(await db.execute(encryptedCellQueries[cell])).rows;
+
+const allEncryptedCells: readonly EncryptedCell[] = ['audit', 'secret', 'refresh', 'access'];
+
+const downgradeToLegacy = async (db: Pick<DbHandle, 'execute'>, encryptor: EncryptorPort): Promise<number> => {
+  let downgraded = 0;
+  for (const cell of allEncryptedCells) {
+    for (const row of await encryptedCells(db, cell)) {
+      const plaintext = encryptor.decryptJson(row.blob, encryptedCellContext(cell, row.id, row.version));
+      await writeEncryptedCell(db, cell, row.id, row.version, legacyBlob(plaintext));
+      downgraded += 1;
+    }
+  }
+  return downgraded;
+};
+
+const directoryDigest = async (directory: string): Promise<Record<string, string>> => {
+  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
+  const files = entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+  return Object.fromEntries(await Promise.all(files.map(async (file) => [file, sha256Hex(await readFile(file))] as const)));
+};
+
+const restoreCli = (env: NodeJS.ProcessEnv, argv: readonly string[]) =>
+  spawnSync(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('./restore.ts', import.meta.url)), ...argv], { env, encoding: 'utf8' });
+
+const legacyConnectionIds = ['00000000-0000-4000-8000-00000000c001', '00000000-0000-4000-8000-00000000c002'] as const;
+
+const storeConnections = async (db: DbHandle): Promise<void> => {
+  for (const [index, id] of legacyConnectionIds.entries()) {
+    await db.repositories.googleConnections.create({
+      id,
+      label: `legacy-${String(index)}`,
+      accountEmail: `owner${String(index)}@example.com`,
+      providers: ['gmail'],
+      grantedScopes: ['gmail.modify'],
+      refreshToken: `refresh-before-cutover-${String(index)}`,
+      accessToken: `access-before-cutover-${String(index)}`,
+      accessTokenExpiresAt: now,
+      status: 'active',
+      createdAt: now,
+      refreshTokenIssuedAt: now,
+      lastRefreshedAt: now,
+      lastUsedAt: now,
+    });
+  }
+};
+
+const auditHeadSchema = z.object({ rows: z.tuple([z.object({ seq: z.number(), hash: z.string() })]) });
+
+const signedLegacyManifest = (key: string, manifest: z.output<typeof backupManifestV2UnsignedSchema>) => {
+  const macKey = Buffer.from(hkdfSync('sha256', Buffer.from(key, 'base64'), Buffer.alloc(0), 'ztab-backup-manifest/1', 32));
+  return backupManifestSchema.parse({ ...manifest, manifestMac: createHmac('sha256', macKey).update(canonicalize(manifest)).digest('hex') });
+};
+
+const legacyBackupFixture = async (tamper?: (db: DbHandle) => Promise<unknown>) => {
+  const root = await tempDir('ztab-restore-legacy-');
+  const dataDir = join(root, 'data');
+  const anchorFile = join(root, 'audit.anchor');
+  const env = envFor(dataDir, anchorFile);
+  await storeSecrets(env);
+  await appendAudit(env, '2026-09-22T08:00:30.000Z');
+  const encryptor = createAesGcmEncryptor(masterKey);
+  const db = await createDb(env, encryptor, sha256Hasher);
+  try {
+    await storeConnections(db);
+    const expected = {
+      auditRows: await db.repositories.auditEvents.list(),
+      connections: await Promise.all(legacyConnectionIds.map((id) => db.repositories.googleConnections.findById(id))),
+      secretValues: await Promise.all([echoSecretId, retiredSecretId].map((id) => db.secretMaterial.read(id))),
+    };
+    const downgraded = await downgradeToLegacy(db, encryptor);
+    await expect(db.legacyCiphertext.count()).resolves.toBe(downgraded);
+    await tamper?.(db);
+    const head = auditHeadSchema.parse(await db.execute(sql`select seq, hash from audit_events order by seq desc limit 1`)).rows[0];
+    await writeFile(anchorFile, auditAnchorLine(head), { mode: 0o600 });
+    const dump = db.dumpDataDirGzip === undefined ? null : await db.dumpDataDirGzip();
+    if (dump === null) throw new Error('expected a PGlite dump');
+    const archive = Buffer.from(await dump.arrayBuffer());
+    const directory = join(root, 'backups', 'pre-cutover');
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writeFile(join(directory, 'pgdata.tar.gz'), archive, { mode: 0o600 });
+    const anchor = await readFile(anchorFile);
+    await writeFile(join(directory, 'audit.anchor'), anchor, { mode: 0o600 });
+    const manifest = signedLegacyManifest(masterKey, backupManifestV2UnsignedSchema.parse({
+      format: 'ztab-backup/2',
+      createdAt: '2026-09-22T08:01:00.000Z',
+      appVersion: '0.1.0',
+      commit: 'pre-cutover',
+      dbDriver: 'pglite',
+      archiveFile: 'pgdata.tar.gz',
+      archiveSha256: sha256Hex(archive),
+      archiveBytes: archive.byteLength,
+      auditHead: head,
+      migrationsHead: await db.migrationsHead(),
+      masterKeyKid: keyIdForMasterKey(masterKey),
+      anchorFile: 'audit.anchor',
+      anchorSha256: sha256Hex(anchor),
+    }));
+    const backup: BackupCreateOutput = { directory, manifest };
+    await writeManifest(backup, manifest);
+    return { root, dataDir, anchorFile, env, raw: rawEnvFor(dataDir, anchorFile), backup, archive, downgraded, expected };
+  } finally {
+    await db.close();
+  }
+};
+
+describe('pre-cutover v1 backup restore', () => {
+  it('refuses unbound ciphertext by default and binds every blob to its row through the flagged restore', async () => {
+    const fixture = await legacyBackupFixture();
+    await expect(compose(fixture.env)).rejects.toThrow(/legacy encrypted payloads.*--upgrade-legacy-ciphertext/u);
+    await expect(pgliteArchiveHead(fixture.env, createAesGcmEncryptor(masterKey))(fixture.archive, fixture.root)).resolves.toMatchObject({
+      ok: false,
+      error: { message: 'Audit chain broken', details: { reason: 'payload_decrypt_failed' } },
+    });
+
+    const refusal = `Backup holds ${String(fixture.downgraded)} legacy encrypted payloads without context binding; rerun restore with --upgrade-legacy-ciphertext`;
+    await expect(restore({ env: fixture.raw, argv: ['--from', fixture.backup.directory] })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'conflict', message: refusal },
+    });
+    expect(restoreCli(fixture.raw, ['--from', fixture.backup.directory, '--apply'])).toMatchObject({
+      status: EXIT_CODE_BY_ERROR_CODE.conflict,
+      stdout: '',
+      stderr: `error(conflict): ${refusal}\n`,
+    });
+    await expect(compose(fixture.env)).rejects.toThrow('--upgrade-legacy-ciphertext');
+
+    await expect(restore({ env: fixture.raw, argv: ['--from', fixture.backup.directory, '--upgrade-legacy-ciphertext'] })).resolves.toMatchObject({
+      ok: true,
+      value: { applied: false, upgradedLegacyCiphertext: fixture.downgraded, restoredHead: fixture.backup.manifest.auditHead },
+    });
+    const applied = restoreCli(fixture.raw, ['--from', fixture.backup.directory, '--apply', '--upgrade-legacy-ciphertext']);
+    const { seq, hash } = fixture.backup.manifest.auditHead;
+    expect(applied).toMatchObject({ status: 0 });
+    expect(applied.stdout).toMatch(
+      new RegExp(`^Legacy encrypted payloads upgraded: ${String(fixture.downgraded)}\\nRestore applied; previous data dir ${fixture.dataDir}\\.pre-restore-\\S+: seq=${String(seq)} hash=${hash}\\n$`, 'u'),
+    );
+
+    const db = await createDb(fixture.env, createAesGcmEncryptor(masterKey), sha256Hasher);
+    try {
+      await expect(db.repositories.auditEvents.verifyChain()).resolves.toEqual({ ok: true, value: fixture.backup.manifest.auditHead });
+      await expect(db.legacyCiphertext.count()).resolves.toBe(0);
+      const cells = (await Promise.all(allEncryptedCells.map((cell) => encryptedCells(db, cell)))).flat();
+      expect(cells).toHaveLength(fixture.downgraded);
+      expect(cells.every((cell) => cell.blob.v === 2)).toBe(true);
+      await expect(db.repositories.auditEvents.list()).resolves.toEqual(fixture.expected.auditRows);
+      await expect(Promise.all(legacyConnectionIds.map((id) => db.repositories.googleConnections.findById(id)))).resolves.toEqual(
+        fixture.expected.connections,
+      );
+      await expect(Promise.all([echoSecretId, retiredSecretId].map((id) => db.secretMaterial.read(id)))).resolves.toEqual(
+        fixture.expected.secretValues,
+      );
+
+      const [first, second] = await encryptedCells(db, 'audit');
+      if (first === undefined || second === undefined) throw new Error('expected two audit payloads');
+      await writeEncryptedCell(db, 'audit', second.id, null, first.blob);
+      await expect(db.repositories.auditEvents.verifyChain()).resolves.toMatchObject({
+        ok: false,
+        error: { details: { reason: 'payload_decrypt_failed' } },
+      });
+      await writeEncryptedCell(db, 'audit', second.id, null, second.blob);
+      const [refreshOne, refreshTwo] = await encryptedCells(db, 'refresh');
+      if (refreshOne === undefined || refreshTwo === undefined) throw new Error('expected two connections');
+      await writeEncryptedCell(db, 'refresh', refreshTwo.id, null, refreshOne.blob);
+      await expect(db.repositories.googleConnections.findById(refreshTwo.id)).rejects.toThrow();
+      await writeEncryptedCell(db, 'refresh', refreshTwo.id, null, refreshTwo.blob);
+      const [secretOne, secretTwo] = await encryptedCells(db, 'secret');
+      if (secretOne === undefined || secretTwo === undefined) throw new Error('expected two secret versions');
+      await writeEncryptedCell(db, 'secret', secretTwo.id, secretTwo.version, secretOne.blob);
+      await expect(db.secretMaterial.read(secretTwo.id)).resolves.toMatchObject({ ok: false });
+      await writeEncryptedCell(db, 'secret', secretTwo.id, secretTwo.version, secretTwo.blob);
+    } finally {
+      await db.close();
+    }
+    const deps = await compose(fixture.env);
+    try {
+      expect(deps.auditHead).toEqual(fixture.backup.manifest.auditHead);
+    } finally {
+      await deps.close();
+    }
+  }, 60_000);
+
+  it.each([
+    ['a tampered legacy payload', 'Legacy encrypted payload failed authentication; the backup was not restored', async (db: DbHandle) => {
+      const [row] = await encryptedCells(db, 'audit');
+      if (row === undefined) throw new Error('expected an audit payload');
+      const ct = Buffer.from(row.blob.ct, 'base64');
+      ct[0] = (ct[0] ?? 0) ^ 1;
+      await writeEncryptedCell(db, 'audit', row.id, null, { ...row.blob, ct: ct.toString('base64') });
+    }],
+    ['a legacy payload under an unknown key', 'Legacy encrypted payload failed authentication; the backup was not restored', async (db: DbHandle) => {
+      const [row] = await encryptedCells(db, 'secret');
+      if (row === undefined) throw new Error('expected a secret value');
+      await writeEncryptedCell(db, 'secret', row.id, row.version, legacyBlob({ value: 'foreign' }, otherMasterKey));
+    }],
+    ['legacy payloads swapped between audit rows', 'Audit chain broken', async (db: DbHandle) => {
+      const rows = await encryptedCells(db, 'audit');
+      const [first, last] = [rows[0], rows.at(-1)];
+      if (first === undefined || last === undefined) throw new Error('expected audit payloads');
+      await writeEncryptedCell(db, 'audit', first.id, null, last.blob);
+      await writeEncryptedCell(db, 'audit', last.id, null, first.blob);
+    }],
+    ['a broken audit hash chain', 'Audit chain broken', async (db: DbHandle) => {
+      await db.execute(sql`update audit_events set prev_hash = ${'f'.repeat(64)} where seq = 2`);
+    }],
+  ])('fails closed on %s without touching the data directory', async (_case, message, tamper) => {
+    const fixture = await legacyBackupFixture(tamper);
+    const before = { dataDir: await directoryDigest(fixture.dataDir), anchor: await readFile(fixture.anchorFile, 'utf8') };
+    await expect(
+      restore({ env: fixture.raw, argv: ['--from', fixture.backup.directory, '--apply', '--upgrade-legacy-ciphertext'] }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'internal', message } });
+    await expect(directoryDigest(fixture.dataDir)).resolves.toEqual(before.dataDir);
+    await expect(readFile(fixture.anchorFile, 'utf8')).resolves.toBe(before.anchor);
+    expect((await readdir(fixture.root)).sort()).toEqual(['audit.anchor', 'backups', 'data']);
+  }, 60_000);
 });

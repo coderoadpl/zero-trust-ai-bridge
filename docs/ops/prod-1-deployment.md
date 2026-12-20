@@ -30,8 +30,12 @@ every promotion:
   `ZTAB_DRIVE_ADAPTER` and `ZTAB_HTTP_ADAPTER` are pinned to `fake`, so the
   server never builds a provider client. Provider access exists only as
   `broker.call` through `ZTAB_BROKER_URL`, which must name the in-cluster
-  `ztab-broker` Service. No `GOOGLE_*` or `ZTAB_FAKE_*` key, adapter override or
-  broker override may appear in any ConfigMap or in a container env. The policy
+  `ztab-broker` Service. The server authenticates every `/call` with the caller
+  token at `ZTAB_BROKER_TOKEN_FILE`, pinned to `/run/ztab-broker/caller-token`:
+  an init container copies it from the `ztab-broker-caller` Secret into a
+  memory-backed `emptyDir` with mode `0600`, because the server refuses a token
+  file that its group or others can read. No `GOOGLE_*` or `ZTAB_FAKE_*` key,
+  adapter override or broker override may appear in any ConfigMap or in a container env. The policy
   resolves every `envFrom.configMapRef` (with its `prefix`) and every
   `env.valueFrom.configMapKeyRef` into each container's effective environment
   and holds that environment to the same rules.
@@ -41,7 +45,8 @@ every promotion:
   `app.kubernetes.io/name` pod label. Any other workload is refused and reads
   no Secret or ConfigMap.
 - each Secret has one reader. Only the server reads `ztab-server-env`, and its
-  contract carries `ZTAB_MASTER_KEY` alone. Only the backup job reads
+  contract carries `ZTAB_MASTER_KEY` alone. Only the server reads
+  `ztab-broker-caller`. Only the backup job reads
   `ztab-off-node-backup`. Every reference form counts: `envFrom.secretRef`,
   `env.valueFrom.secretKeyRef`, `secret` and `projected` volumes, on init,
   regular and ephemeral containers. An unrecognised `envFrom`, `valueFrom`,
@@ -58,8 +63,9 @@ every promotion:
   with an explicit nameserver.
 - no `Secret` objects, no ConfigMap `binaryData` and no secret-like ConfigMap
   keys.
-  `secret-contract.yaml.template` documents the two ExternalSecrets the cluster
-  must provide (`ztab-server-env`, `ztab-off-node-backup`) as references only.
+  `secret-contract.yaml.template` documents the three ExternalSecrets the
+  cluster must provide (`ztab-server-env`, `ztab-broker-caller`,
+  `ztab-off-node-backup`) as references only.
   Each managed Secret has exactly one ExternalSecret, resolved by
   `spec.target.name`, with explicit `data` keys, `creationPolicy: Owner` and
   `deletionPolicy: Retain`. `dataFrom`, `template`, any unknown field and any
@@ -72,10 +78,13 @@ every promotion:
 - the overlay is self-contained: no base, no test-cluster reference, no
   templating. It passes the OSS hygiene scanner.
 - the server ConfigMap pins `pglite`, split listeners, `ZTAB_OWNER_ALLOW_REMOTE`
-  set to false, and `ZTAB_RELEASE_ENABLED` set to false.
+  set to false, `ZTAB_RELEASE_ENABLED` set to false, and the broker caller
+  token path.
 
 The owner applies the `ztab-broker` and `ztab-egress` namespaces, the broker,
 the filtering DNS and the CONNECT proxy separately, as §15 describes. The
+broker's `BROKER_CALLER_TOKEN_FILE` holds the same caller token as
+`ztab-broker-caller`. The
 proxy allows exact owner-approved hostnames per port: the provider port for the
 broker, and the backup port for the configured object store only.
 

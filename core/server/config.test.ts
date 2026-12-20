@@ -278,6 +278,22 @@ describe('serverEnvSchema', () => {
     expect(missingSecret.error.issues.map((issue) => issue.path.join('.'))).toContain('ZTAB_NOTIFY_WEBHOOK_SECRET_FILE');
   });
 
+  it('keeps the broker off by default and requires a caller token file when ZTAB_BROKER_URL is set', () => {
+    const env = serverEnvSchema.parse({ ZTAB_MASTER_KEY: masterKey });
+    expect(env.ZTAB_BROKER_URL).toBeUndefined();
+    expect(env.ZTAB_BROKER_TOKEN_FILE).toBeUndefined();
+    const withBroker = { ZTAB_MASTER_KEY: masterKey, ZTAB_BROKER_URL: 'http://127.0.0.1:47320' };
+    expect(serverEnvSchema.parse({ ...withBroker, ZTAB_BROKER_TOKEN_FILE: '/run/ztab/broker-caller-token' })).toMatchObject({
+      ZTAB_BROKER_TOKEN_FILE: '/run/ztab/broker-caller-token',
+    });
+    for (const missing of [withBroker, { ...withBroker, ZTAB_BROKER_TOKEN_FILE: '' }]) {
+      const parsed = serverEnvSchema.safeParse(missing);
+      expect(parsed.success).toBe(false);
+      if (parsed.success) throw new Error('expected a missing broker token file to be refused');
+      expect(parsed.error.issues.map((issue) => issue.path.join('.'))).toContain('ZTAB_BROKER_TOKEN_FILE');
+    }
+  });
+
   it('requires remote owner mode to name a non-loopback peer allowlist', () => {
     const parsed = serverEnvSchema.safeParse({
       ZTAB_MASTER_KEY: masterKey,

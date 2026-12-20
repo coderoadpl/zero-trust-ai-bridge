@@ -1,9 +1,18 @@
+import * as nodeCrypto from 'node:crypto';
 import { createServer, request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createBroker, parseCatalogue } from './server.ts';
+
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof nodeCrypto>();
+  return { ...actual, timingSafeEqual: vi.fn(actual.timingSafeEqual) };
+});
+
+const callerToken = 'fake-broker-caller-token-0123456789abcdef';
+const authorized = { authorization: `Bearer ${callerToken}` };
 
 const entries = [
   { operation: 'ha.state.get', resource: 'camera.front', parameters: { entityId: 'camera.front' }, response: { entity_id: true, state: true, attributes: { access_token: true, entity_picture: true, camera: { labels: true, apiKey: true, links: true } } } },
@@ -38,7 +47,7 @@ describe('closed broker catalogue', () => {
   let response: unknown;
   const broker = async (catalogue: unknown, providerToken = 'fake-real-provider-token') => {
     const server = createBroker({
-      catalogue: parseCatalogue(catalogue), commit: 'a'.repeat(40), providerToken,
+      catalogue: parseCatalogue(catalogue), commit: 'a'.repeat(40), providerToken, callerToken,
       exchange: (request) => new Promise((resolve, reject) => {
         const outgoing = httpRequest(upstream + request.path, { method: request.method }, (body) => {
           resolve({ ok: body.statusCode === 200, body });
@@ -51,7 +60,7 @@ describe('closed broker catalogue', () => {
     return bind(server);
   };
   const call = (operation: string, parameters: unknown, base = url) => fetch(`${base}/call`, {
-    method: 'POST', body: JSON.stringify({ operation, parameters }),
+    method: 'POST', headers: authorized, body: JSON.stringify({ operation, parameters }),
   });
   beforeEach(async () => {
     response = camera;
@@ -134,12 +143,59 @@ describe('closed broker catalogue', () => {
   });
 
   it('refuses malformed requests, wrong response subjects and unknown paths', async () => {
-    expect((await fetch(`${url}/call`, { method: 'POST', body: '{' })).status).toBe(400);
-    expect((await fetch(`${url}/call`, { method: 'POST', body: '{}' })).status).toBe(400);
+    expect((await fetch(`${url}/call`, { method: 'POST', headers: authorized, body: '{' })).status).toBe(400);
+    expect((await fetch(`${url}/call`, { method: 'POST', headers: authorized, body: '{}' })).status).toBe(400);
     expect((await fetch(`${url}/call?extra=value`, { method: 'POST' })).status).toBe(404);
     response = { ...camera, entity_id: 'camera.back' };
     expect((await call('ha.state.get', { entityId: 'camera.front' })).status).toBe(502);
     expect((await call('ha.state.list', {})).status).toBe(502);
+  });
+
+  it('refuses /call without the dedicated caller bearer before reading the body or reaching the provider', async () => {
+    const body = JSON.stringify({ operation: 'ha.state.get', parameters: { entityId: 'camera.front' } });
+    const attempts: (Record<string, string> | undefined)[] = [
+      undefined,
+      { authorization: '' },
+      { authorization: `Bearer ${callerToken}x` },
+      { authorization: `Bearer ${callerToken.slice(0, -1)}` },
+      { authorization: `bearer ${callerToken}` },
+      { authorization: `Basic ${callerToken}` },
+      { authorization: `Bearer  ${callerToken}` },
+      { authorization: 'Bearer fake-real-provider-token' },
+    ];
+    for (const headers of attempts) {
+      const refused = await fetch(`${url}/call`, { method: 'POST', body, ...(headers === undefined ? {} : { headers }) });
+      expect(refused.status).toBe(401);
+      expect(refused.headers.get('www-authenticate')).toBe('Bearer');
+      await expect(refused.json()).resolves.toEqual({ error: 'unauthorized' });
+    }
+    const oversized = await fetch(`${url}/call`, { method: 'POST', body: 'x'.repeat(20_000) });
+    expect(oversized.status).toBe(401);
+    expect(calls).toEqual([]);
+    expect((await fetch(`${url}/health`)).status).toBe(200);
+    const granted = await fetch(`${url}/call`, { method: 'POST', headers: authorized, body });
+    expect(granted.status).toBe(200);
+    expect(calls).toEqual(['GET /api/states/camera.front']);
+  });
+
+  it('compares the presented caller bearer in constant time', async () => {
+    const compare = vi.mocked(nodeCrypto.timingSafeEqual);
+    compare.mockClear();
+    expect((await fetch(`${url}/call`, { method: 'POST', headers: { authorization: 'Bearer wrong-token' }, body: '{}' })).status).toBe(401);
+    expect((await fetch(`${url}/call`, { method: 'POST', body: '{}' })).status).toBe(401);
+    expect((await fetch(`${url}/call`, { method: 'POST', headers: authorized, body: '{}' })).status).toBe(400);
+    expect(compare).toHaveBeenCalledTimes(3);
+    for (const [presented, expected] of compare.mock.calls) {
+      expect(presented.byteLength).toBe(32);
+      expect(expected.byteLength).toBe(32);
+    }
+  });
+
+  it('refuses to build a broker without a strong caller token', () => {
+    const options = { catalogue: [], commit: '', exchange: () => Promise.reject(new Error('unused')) };
+    for (const weak of ['', 'short', 'x'.repeat(31), `${'x'.repeat(40)} y`, 'x'.repeat(513)]) {
+      expect(() => createBroker({ ...options, callerToken: weak })).toThrow('Invalid caller token');
+    }
   });
 
   it('rejects unknown routes and inconsistent catalogue tuples at load', () => {

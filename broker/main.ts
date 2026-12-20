@@ -2,7 +2,7 @@ import { open } from 'node:fs/promises';
 import { isIP } from 'node:net';
 
 import { connectExchange } from './connect.ts';
-import { createBroker, parseCatalogue } from './server.ts';
+import { callerTokenValid, createBroker, parseCatalogue } from './server.ts';
 
 const readFile = async (path: string, limit: number) => {
   const file = await open(path, 'r');
@@ -21,7 +21,14 @@ const origin = (raw: string, scheme: string) => {
   return url;
 };
 
+const callerToken = async () => {
+  const token = (await readFile(process.env.BROKER_CALLER_TOKEN_FILE ?? '', 4 * 1024)).trim();
+  if (!callerTokenValid(token)) throw new Error('Invalid caller token file');
+  return token;
+};
+
 const start = async () => {
+  const caller = await callerToken();
   const path = process.env.BROKER_CATALOGUE_FILE;
   const raw: unknown = path === undefined ? [] : JSON.parse(await readFile(path, 256 * 1024));
   const catalogue = parseCatalogue(raw);
@@ -33,10 +40,10 @@ const start = async () => {
     const provider = origin(process.env.BROKER_HA_ORIGIN ?? '', 'https:');
     if (provider.port || isIP(provider.hostname) || provider.hostname.includes(':') || !provider.hostname.includes('.')) throw new Error('Invalid provider host');
     const token = (await readFile(process.env.BROKER_HA_TOKEN_FILE ?? '', 4 * 1024)).trim();
-    if (!/^[\x21-\x7e]+$/u.test(token)) throw new Error('Invalid token file');
+    if (!/^[\x21-\x7e]+$/u.test(token) || token === caller) throw new Error('Invalid token file');
     return { exchange: connectExchange(proxy, provider, token), providerToken: token };
   })();
-  const server = createBroker({ catalogue, commit: process.env.APP_COMMIT_SHA ?? '', ...portOptions });
+  const server = createBroker({ catalogue, commit: process.env.APP_COMMIT_SHA ?? '', callerToken: caller, ...portOptions });
   server.once('error', fail);
   server.listen(port, process.env.BROKER_HOST ?? '127.0.0.1');
 };

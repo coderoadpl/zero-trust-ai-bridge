@@ -80,7 +80,7 @@ describe('prod-1 server overlay policy', () => {
   it('pins every container to one image digest and refuses tags or unpinned images', () => {
     const rendered = renderOverlay(files);
     const images = [...rendered.text.matchAll(/image: (\S+)/gu)].map((match) => match[1]);
-    expect(images.length).toBe(3);
+    expect(images.length).toBe(4);
     expect(new Set(images)).toEqual(new Set([`registry.example.com/ztab/server@${zeroDigest}`]));
     expect(rules(edit('kustomization.yaml', /digest: sha256:0+/u, 'digest: sha256:abc'))).toContain('pinned-digest');
     expect(rules(edit('kustomization.yaml', 'newName: registry.example.com/ztab/server', 'newName: registry.example.com/ztab/server:latest'))).toContain('pinned-digest');
@@ -127,6 +127,9 @@ describe('prod-1 server overlay policy', () => {
     expect(rules(edit('config.yaml', /\n {2}ZTAB_HTTP_ADAPTER: fake/u, ''))).toContain('custody');
     expect(rules(edit('config.yaml', /ZTAB_BROKER_URL: \S+/u, 'ZTAB_BROKER_URL: https://broker.example.com'))).toContain('custody');
     expect(rules(edit('config.yaml', /\n {2}ZTAB_BROKER_URL: \S+/u, ''))).toContain('custody');
+    expect(rules(edit('config.yaml', /ZTAB_BROKER_TOKEN_FILE: \S+/u, 'ZTAB_BROKER_TOKEN_FILE: /data/caller-token'))).toContain('server-config');
+    expect(rules(edit('config.yaml', /\n {2}ZTAB_BROKER_TOKEN_FILE: \S+/u, ''))).toContain('server-config');
+    expect(rules(edit('deployment.yaml', 'secretName: ztab-broker-caller', 'secretName: ztab-off-node-backup'))).toContain('secret-readers');
     expect(rules(edit('config.yaml', "ZTAB_BACKUP_KEEP: '7'", "ZTAB_BACKUP_KEEP: '7'\n  GOOGLE_CLIENT_ID: placeholder"))).toContain('custody');
     expect(rules(edit('config.yaml', "ZTAB_BACKUP_KEEP: '7'", "ZTAB_BACKUP_KEEP: '7'\n  ZTAB_FAKE_HTTP_STATE_FILE: /data/fake.json"))).toContain('custody');
     const override = '          envFrom:\n            - configMapRef:\n                name: ztab-server-config\n            - secretRef:\n                name: ztab-server-env\n          ports:';

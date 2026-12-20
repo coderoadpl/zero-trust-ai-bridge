@@ -65,6 +65,31 @@ spec:
               mountPath: /data
             - name: tmp
               mountPath: /tmp
+        - name: broker-caller-token
+          image: ztab-server
+          imagePullPolicy: IfNotPresent
+          command: [install, -m, '0600', /run/ztab-broker-secret/caller-token, /run/ztab-broker/caller-token]
+          envFrom:
+            - configMapRef:
+                name: ztab-server-config
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: broker-caller-secret
+              mountPath: /run/ztab-broker-secret
+              readOnly: true
+            - name: broker-caller
+              mountPath: /run/ztab-broker
       containers:
         - name: server
           image: ztab-server
@@ -116,6 +141,9 @@ spec:
               mountPath: /data
             - name: anchor
               mountPath: /anchor
+            - name: broker-caller
+              mountPath: /run/ztab-broker
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -128,3 +156,11 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
+        - name: broker-caller-secret
+          secret:
+            secretName: ztab-broker-caller
+            defaultMode: 256
+        - name: broker-caller
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

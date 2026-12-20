@@ -42,11 +42,23 @@ const assertMigrationHistory = async (db: Pick<DbHandle, 'execute'>, stage: 'mig
 
 export const assertCurrentMigrations = (db: DbHandle): Promise<string | null> => assertMigrationHistory(db, 'boot');
 
-export const migrate = async (env: ServerEnv): Promise<void> => {
+export const upgradeLegacyCiphertextFlag = '--upgrade-legacy-ciphertext';
+
+export const assertNoLegacyCiphertext = async (db: Pick<DbHandle, 'legacyCiphertext'>): Promise<void> => {
+  const legacy = await db.legacyCiphertext.count();
+  if (legacy > 0) {
+    throw new MigrationPreflightError(
+      `Database holds ${String(legacy)} legacy encrypted payloads without context binding; run the migration entry with ${upgradeLegacyCiphertextFlag} before starting the server`,
+    );
+  }
+};
+
+export const migrate = async (env: ServerEnv, options: { upgradeLegacyCiphertext?: boolean } = {}): Promise<number> => {
   const db = await createDb(env, createAesGcmEncryptor(env.ZTAB_MASTER_KEY), sha256Hasher);
   try {
     await assertMigrationHistory(db, 'migrate');
     await db.migrate();
+    return options.upgradeLegacyCiphertext === true ? (await db.legacyCiphertext.upgrade()).total : 0;
   } finally {
     await db.close();
   }
@@ -55,8 +67,9 @@ export const migrate = async (env: ServerEnv): Promise<void> => {
 if (import.meta.url === `file://${process.argv[1]}`) {
   try {
     const env = serverEnvSchema.parse(process.env);
-    await migrate(env);
+    const upgraded = await migrate(env, { upgradeLegacyCiphertext: process.argv.slice(2).includes(upgradeLegacyCiphertextFlag) });
     console.log(`Migrations applied (${env.ZTAB_DB_DRIVER})`);
+    if (upgraded > 0) console.log(`Legacy encrypted payloads upgraded: ${String(upgraded)}`);
   } catch (cause) {
     if (cause instanceof MigrationPreflightError) {
       process.stderr.write(`${cause.code}: ${cause.message}\n`);

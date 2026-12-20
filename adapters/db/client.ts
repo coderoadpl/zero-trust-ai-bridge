@@ -15,6 +15,7 @@ import type {
   GlobalRateLimitPort,
   HasherPort,
   HealthPort,
+  KeyRotationCounts,
   LedgerRepositories,
   NotificationOutboxPort,
   RateLimitPort,
@@ -22,6 +23,7 @@ import type {
   StatusEventPublisher,
 } from '#core/server/index.js';
 
+import { countLegacyEncryptedBlobs, upgradeLegacyEncryptedBlobs } from './encrypted-columns.js';
 import { createNotificationOutbox } from './notification-outbox.js';
 import { createGlobalRateLimitPort, createRateLimitPort } from './rate-limit.js';
 import { createLedgerRepositories } from './repositories.js';
@@ -38,12 +40,23 @@ export interface DbHandle {
   globalRateLimits: GlobalRateLimitPort;
   notificationOutbox: NotificationOutboxPort;
   secretMaterial: SecretMaterialReader;
+  legacyCiphertext: LegacyCiphertext;
   migrate: () => Promise<void>;
   execute: (query: SQL) => Promise<unknown>;
   dumpDataDirGzip?: () => Promise<Blob | File>;
   migrationsHead: () => Promise<string | null>;
   close: () => Promise<void>;
 }
+
+interface LegacyCiphertext {
+  count: () => Promise<number>;
+  upgrade: () => Promise<KeyRotationCounts>;
+}
+
+const legacyCiphertextFor = (db: Parameters<typeof countLegacyEncryptedBlobs>[0], encryptor: EncryptorPort): LegacyCiphertext => ({
+  count: () => countLegacyEncryptedBlobs(db),
+  upgrade: () => upgradeLegacyEncryptedBlobs(db, (blob, context) => encryptor.upgradeLegacyBlob(blob, context)),
+});
 
 interface QueryableDb {
   execute: (query: SQL) => Promise<unknown>;
@@ -148,6 +161,7 @@ const pgliteHandle = async (
     globalRateLimits: createGlobalRateLimitPort(db),
     notificationOutbox: createNotificationOutbox(db),
     secretMaterial: createSecretMaterialReader(db, encryptor),
+    legacyCiphertext: legacyCiphertextFor(db, encryptor),
     migrate: () => migratePglite(db, { migrationsFolder }),
     execute: (query) => db.execute(query),
     dumpDataDirGzip: async () => {
@@ -183,6 +197,7 @@ const nodePgHandle = (connectionString: string, encryptor: EncryptorPort, hasher
     globalRateLimits: createGlobalRateLimitPort(db),
     notificationOutbox: createNotificationOutbox(db),
     secretMaterial: createSecretMaterialReader(db, encryptor),
+    legacyCiphertext: legacyCiphertextFor(db, encryptor),
     migrate: () => migrateNodePg(db, { migrationsFolder }),
     execute: (query) => db.execute(query),
     migrationsHead: async () =>

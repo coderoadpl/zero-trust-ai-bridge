@@ -7,6 +7,7 @@ import type { z } from 'zod';
 import { createAesGcmEncryptor, keyIdForMasterKey } from '#adapters/crypto/encryptor.js';
 import { sha256Hasher } from '#adapters/crypto/hasher.js';
 import { createDb, type DbHandle } from '#adapters/db/client.js';
+import { upgradeLegacyCiphertextFlag } from '#adapters/db/migrate.js';
 import {
   auditAnchorLine,
   auditRestoreMarkerLine,
@@ -31,6 +32,7 @@ interface RestoreArgs {
   apply: boolean;
   allowUnsigned: boolean;
   force: boolean;
+  upgradeLegacyCiphertext: boolean;
 }
 
 interface RestoredSecret {
@@ -58,6 +60,7 @@ interface RestoreOutput {
   applied: boolean;
   allowedUnsigned: boolean;
   forced: boolean;
+  upgradedLegacyCiphertext: number;
   restoredHead: AuditVerifyOutput;
   restoredSecrets: readonly RestoredSecret[];
   restoredReleaseProfiles: readonly RestoredReleaseProfile[];
@@ -98,6 +101,7 @@ const restoreArgs = (argv: readonly string[]): Result<RestoreArgs, AppError> => 
   let apply = false;
   let allowUnsigned = false;
   let force = false;
+  let upgradeLegacyCiphertext = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--') {
@@ -113,6 +117,10 @@ const restoreArgs = (argv: readonly string[]): Result<RestoreArgs, AppError> => 
     }
     if (arg === '--allow-unsigned') {
       allowUnsigned = true;
+      continue;
+    }
+    if (arg === upgradeLegacyCiphertextFlag) {
+      upgradeLegacyCiphertext = true;
       continue;
     }
     if (arg === '--allow-empty-root') {
@@ -133,7 +141,7 @@ const restoreArgs = (argv: readonly string[]): Result<RestoreArgs, AppError> => 
   }
   if (from === null) return err(validation('restore requires --from <dir>'));
   if (emptyRoot !== null && !apply) return err(validation('--allow-empty-root requires --apply'));
-  return ok({ from, emptyRoot, apply, allowUnsigned, force });
+  return ok({ from, emptyRoot, apply, allowUnsigned, force, upgradeLegacyCiphertext });
 };
 
 const loadBackup = async (directory: string): Promise<Result<BackupCreateOutput, AppError>> => {
@@ -196,6 +204,23 @@ const verifyAnchors = async (
     }
   }
   return ok({ forceRequired });
+};
+
+const bindLegacyCiphertext = async (
+  legacyCiphertext: DbHandle['legacyCiphertext'],
+  upgrade: boolean,
+): Promise<Result<number, AppError>> => {
+  if (!upgrade) {
+    const legacy = await legacyCiphertext.count();
+    return legacy === 0
+      ? ok(0)
+      : err(conflict(`Backup holds ${String(legacy)} legacy encrypted payloads without context binding; rerun restore with ${upgradeLegacyCiphertextFlag}`));
+  }
+  try {
+    return ok((await legacyCiphertext.upgrade()).total);
+  } catch {
+    return err(internal('Legacy encrypted payload failed authentication; the backup was not restored'));
+  }
 };
 
 const appendRestoreMarker = async (input: {
@@ -364,10 +389,14 @@ export const restore = async (options: RestoreOptions = {}): Promise<Result<Rest
     });
     let restoredHead: AuditVerifyOutput;
     let forceRequired: boolean;
+    let upgradedLegacyCiphertext: number;
     let restoredSecrets: readonly RestoredSecret[];
     let restoredReleaseProfiles: readonly RestoredReleaseProfile[];
     try {
       await db.migrate();
+      const bound = await bindLegacyCiphertext(db.legacyCiphertext, args.value.upgradeLegacyCiphertext);
+      if (!bound.ok) return bound;
+      upgradedLegacyCiphertext = bound.value;
       const verified = await db.repositories.auditEvents.verifyChain();
       if (!verified.ok) return verified;
       const matchingHead = verifyRestoredHead(verified.value, backup.value.manifest.auditHead);
@@ -387,7 +416,7 @@ export const restore = async (options: RestoreOptions = {}): Promise<Result<Rest
       return err(conflict('Backup predates anchored audit history; rerun restore with --force to record the rollback'));
     }
     if (!args.value.apply) {
-      return ok({ backupDir, backupCreatedAt, applied: false, allowedUnsigned: args.value.allowUnsigned && backup.value.manifest.format === 'ztab-backup/1', forced: forceRequired, restoredHead, restoredSecrets, restoredReleaseProfiles, preRestoreDir: null });
+      return ok({ backupDir, backupCreatedAt, applied: false, allowedUnsigned: args.value.allowUnsigned && backup.value.manifest.format === 'ztab-backup/1', forced: forceRequired, upgradedLegacyCiphertext, restoredHead, restoredSecrets, restoredReleaseProfiles, preRestoreDir: null });
     }
     const nowIso = options.nowIso?.() ?? new Date().toISOString();
     await removeHostLocalFiles(restoreDir, resolvedDbPath, env.ZTAB_OWNER_SETUP_CODE_FILE);
@@ -409,7 +438,7 @@ export const restore = async (options: RestoreOptions = {}): Promise<Result<Rest
         return marker;
       }
     }
-    return ok({ backupDir, backupCreatedAt, applied: true, allowedUnsigned: args.value.allowUnsigned && backup.value.manifest.format === 'ztab-backup/1', forced: forceRequired, restoredHead, restoredSecrets, restoredReleaseProfiles, preRestoreDir: moved.value });
+    return ok({ backupDir, backupCreatedAt, applied: true, allowedUnsigned: args.value.allowUnsigned && backup.value.manifest.format === 'ztab-backup/1', forced: forceRequired, upgradedLegacyCiphertext, restoredHead, restoredSecrets, restoredReleaseProfiles, preRestoreDir: moved.value });
   } catch (cause) {
     if (cause instanceof Error) return err(internal(cause.message));
     return err(internal('Restore failed'));
@@ -428,6 +457,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const applied = result.value.applied ? `applied; previous data dir ${result.value.preRestoreDir ?? ''}` : 'verified';
     if (result.value.allowedUnsigned) {
       process.stderr.write('warning: restored an unsigned ztab-backup/1 manifest allowed by --allow-unsigned\n');
+    }
+    if (result.value.upgradedLegacyCiphertext > 0) {
+      process.stdout.write(`Legacy encrypted payloads upgraded: ${String(result.value.upgradedLegacyCiphertext)}\n`);
     }
     process.stdout.write(`Restore ${applied}: seq=${String(result.value.restoredHead.seq)} hash=${result.value.restoredHead.hash}\n`);
     for (const line of [...restoreSecretWarnings(result.value), ...restoreReleaseWarnings(result.value)]) process.stderr.write(`${line}\n`);

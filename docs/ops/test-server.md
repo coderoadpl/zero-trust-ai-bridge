@@ -84,6 +84,24 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.zero-trust-a
 pnpm -s run cli --json health
 ```
 
+The server refuses to boot while the ledger still holds encrypted payloads from before context
+binding (threat model §5). Upgrade them once, with the service stopped and a fresh backup taken, by
+appending `--upgrade-legacy-ciphertext` to the migrate command above.
+
+A backup taken before that cutover is restored with the same flag, service stopped:
+
+```sh
+launchctl bootout gui/$(id -u)/com.example.zero-trust-ai-bridge
+pnpm exec tsx --env-file=$HOME/.config/zero-trust-ai-bridge/server.env apps/server/src/restore.ts \
+  --from <backup-dir> --apply --upgrade-legacy-ciphertext
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.zero-trust-ai-bridge.plist
+pnpm -s run cli --json health
+```
+
+Without the flag restore exits 6 (`conflict`) and changes nothing. With it, stdout reports
+`Legacy encrypted payloads upgraded: <n>` before the `Restore applied` line; any payload that fails
+authentication or a broken audit chain aborts the restore and leaves the data directory as it was.
+
 ## Switch to a real Google account
 
 After creating a Desktop OAuth client (docs/oauth-setup.md), in `server.env`: set

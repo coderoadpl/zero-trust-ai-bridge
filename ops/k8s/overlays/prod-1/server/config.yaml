@@ -15,6 +15,7 @@ data:
   ZTAB_DRIVE_ADAPTER: fake
   ZTAB_HTTP_ADAPTER: fake
   ZTAB_BROKER_URL: http://ztab-broker.ztab-broker.svc.cluster.local:47320
+  ZTAB_BROKER_TOKEN_FILE: /run/ztab-broker/caller-token
   ZTAB_AUDIT_ANCHOR_FILE: /anchor/ztab-audit.anchor
   ZTAB_BACKUP_DIR: /data/backups
   ZTAB_BACKUP_INTERVAL_HOURS: '6'

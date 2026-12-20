@@ -1,3 +1,5 @@
+import { createCipheriv, randomBytes } from 'node:crypto';
+
 import { sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -8,6 +10,7 @@ import {
   canonicalize,
   EncryptedBlobSchema,
   type Approval,
+  type EncryptedBlob,
   type AuditAction,
   type Credential,
   type JsonValue,
@@ -24,12 +27,20 @@ import type {
 } from '#core/server/index.js';
 
 import type { DbHandle } from './client.js';
+import { auditPayloadContext, secretValueContext } from './encrypted-columns.js';
 
 export type OpenLedgerDb = (encryptor: EncryptorPort) => Promise<DbHandle>;
 
 const masterKey = Buffer.alloc(32).toString('base64');
 const encryptor = createAesGcmEncryptor(masterKey, 'repository-test');
 const now = '2026-09-22T12:00:00.000Z';
+
+const legacyBlob = (plaintext: JsonValue): EncryptedBlob => {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', Buffer.from(masterKey, 'base64'), iv);
+  const ct = Buffer.concat([cipher.update(JSON.stringify(plaintext), 'utf8'), cipher.final()]);
+  return { v: 1, kid: 'repository-test', iv: iv.toString('base64'), ct: ct.toString('base64'), tag: cipher.getAuthTag().toString('base64') };
+};
 
 const rawTextResultSchema = z.object({
   rows: z.tuple([z.object({ value: z.string() })]),
@@ -898,7 +909,7 @@ export const repositorySuite = (driver: string, openDb: OpenLedgerDb): void => {
           callKind: null,
           payload: { projectId: '00000000-0000-4000-8000-000000000301' },
         });
-        const changedPayload = createAesGcmEncryptor(masterKey, 'repository-test').encryptJson({ changed: true });
+        const changedPayload = createAesGcmEncryptor(masterKey, 'repository-test').encryptJson({ changed: true }, auditPayloadContext(first.id));
         await db.execute(
           sql`update audit_events set payload = ${JSON.stringify(changedPayload)}::jsonb where id = ${first.id}`,
         );
@@ -1612,7 +1623,7 @@ export const repositorySuite = (driver: string, openDb: OpenLedgerDb): void => {
           callKind: null,
           payload: { projectId: '00000000-0000-4000-8000-000000000305' },
         });
-        const storedPayload = encryptor.encryptJson({ projectId: '00000000-0000-4000-8000-000000000305' });
+        const storedPayload = encryptor.encryptJson({ projectId: '00000000-0000-4000-8000-000000000305' }, auditPayloadContext(event.id));
         const brokenPayload = { ...storedPayload, tag: Buffer.alloc(16).toString('base64') };
         await db.execute(
           sql`update audit_events set payload = ${JSON.stringify(brokenPayload)}::jsonb where id = ${event.id}`,
@@ -1664,7 +1675,7 @@ export const repositorySuite = (driver: string, openDb: OpenLedgerDb): void => {
           const event = await db.repositories.auditEvents.findById(id);
           expect(event).not.toBeNull();
           if (event !== null) {
-            const payload = rotating.encryptJson(event.payload);
+            const payload = rotating.encryptJson(event.payload, auditPayloadContext(id));
             await db.execute(sql`update audit_events set payload = ${JSON.stringify(payload)}::jsonb where id = ${id}`);
           }
         }
@@ -1735,6 +1746,52 @@ export const repositorySuite = (driver: string, openDb: OpenLedgerDb): void => {
           await db.execute(sql`select input::text as value from operation_records where id = ${record.id}`),
         );
         expect(rawOperation.rows[0].value).toContain(kid);
+      } finally {
+        await db.close();
+      }
+    }, 30_000);
+
+    it('refuses legacy ciphertext until the gated upgrade binds every blob to its row', async () => {
+      const db = await openDb(encryptor);
+      try {
+        await db.migrate();
+        const seeded = await seededLedger(db);
+        const record = ledgerRecord(seeded.project.id, '00000000-0000-4000-8000-0000000a0015');
+        const other = ledgerRecord(seeded.project.id, '00000000-0000-4000-8000-0000000a0016', { sequence: 2 });
+        await db.repositories.operationRecords.create(record);
+        await db.repositories.operationRecords.create(other);
+        const event = await db.repositories.auditEvents.append(auditInput('00000000-0000-4000-8000-0000000a0017', 'operation.executed'));
+        const before = await db.repositories.auditEvents.verifyChain();
+        expect(before.ok).toBe(true);
+        await expect(db.legacyCiphertext.count()).resolves.toBe(0);
+
+        await db.execute(sql`update operation_records set input = ${JSON.stringify(legacyBlob(record.input))}::jsonb where id = ${record.id}`);
+        await db.execute(sql`update audit_events set payload = ${JSON.stringify(legacyBlob(event.payload))}::jsonb where id = ${event.id}`);
+        await db.execute(
+          sql`update google_connections set refresh_token_cipher = ${JSON.stringify(legacyBlob(seeded.connection.refreshToken))}::jsonb where id = ${seeded.connection.id}`,
+        );
+
+        await expect(db.legacyCiphertext.count()).resolves.toBe(3);
+        await expect(db.repositories.operationRecords.findById(record.id)).rejects.toThrow('--upgrade-legacy-ciphertext');
+
+        await expect(db.legacyCiphertext.upgrade()).resolves.toMatchObject({
+          googleConnectionRefreshTokens: 1,
+          operationInputs: 1,
+          auditPayloads: 1,
+          total: 3,
+        });
+        await expect(db.legacyCiphertext.count()).resolves.toBe(0);
+        await expect(db.legacyCiphertext.upgrade()).resolves.toMatchObject({ total: 0 });
+        await expect(db.repositories.operationRecords.findById(record.id)).resolves.toMatchObject({ input: record.input });
+        await expect(db.repositories.googleConnections.findById(seeded.connection.id)).resolves.toMatchObject({
+          refreshToken: seeded.connection.refreshToken,
+        });
+        await expect(db.repositories.auditEvents.verifyChain()).resolves.toEqual(before);
+
+        await db.execute(
+          sql`update operation_records set input = (select input from operation_records where id = ${record.id}) where id = ${other.id}`,
+        );
+        await expect(db.repositories.operationRecords.findById(other.id)).rejects.toThrow();
       } finally {
         await db.close();
       }
@@ -2330,7 +2387,7 @@ export const repositorySuite = (driver: string, openDb: OpenLedgerDb): void => {
         const event = await db.repositories.auditEvents.append(
           auditInput('00000000-0000-4000-8000-0000000a0080', 'project.created'),
         );
-        const swapped = encryptor.encryptJson({ note: 'someone else' });
+        const swapped = encryptor.encryptJson({ note: 'someone else' }, auditPayloadContext(event.id));
         await db.execute(
           sql`update audit_events set payload = ${JSON.stringify(swapped)}::jsonb where id = ${event.id}`,
         );
@@ -2695,7 +2752,7 @@ export const secretRepositorySuite = (driver: string, openDb: OpenLedgerDb): voi
         const cipher = await rawVersionCipher(db, secretIds.todoist, 1);
         expect(cipher).not.toBeNull();
         if (cipher !== null) {
-          expect(secretEncryptor.decryptJson(cipher)).toEqual({ v: 1, secretId: secretIds.todoist, version: 1, ...valueOne });
+          expect(secretEncryptor.decryptJson(cipher, secretValueContext(secretIds.todoist, 1))).toEqual({ v: 1, secretId: secretIds.todoist, version: 1, ...valueOne });
         }
         const dump = await rawDump(db);
         for (const planted of plantedValues) expect(dump).not.toContain(planted);
@@ -2837,7 +2894,7 @@ export const secretRepositorySuite = (driver: string, openDb: OpenLedgerDb): voi
           },
         });
         const restored = await rawVersionCipher(db, secretIds.todoist, 4);
-        expect(restored === null ? null : secretEncryptor.decryptJson(restored)).toEqual({ v: 1, secretId: secretIds.todoist, version: 4, ...valueTwo });
+        expect(restored === null ? null : secretEncryptor.decryptJson(restored, secretValueContext(secretIds.todoist, 4))).toEqual({ v: 1, secretId: secretIds.todoist, version: 4, ...valueTwo });
         await expect(rawVersionCipher(db, secretIds.todoist, 3)).resolves.toBeNull();
         const fromRolledBack = await db.repositories.secrets.rollback({ secretId: secretIds.todoist, nowIso: t2, auditEvent: record('secret.rolled_back') });
         expect(fromRolledBack.ok ? null : reasonOf(fromRolledBack.error.details)).toBe('grace_expired');
@@ -3381,8 +3438,8 @@ export const secretRepositorySuite = (driver: string, openDb: OpenLedgerDb): voi
         const newKeyOnly = createAesGcmEncryptor(nextKey, kid);
         const current = await rawVersionCipher(db, secretIds.todoist, 2);
         const previous = await rawVersionCipher(db, secretIds.todoist, 1);
-        expect(current === null ? null : newKeyOnly.decryptJson(current)).toEqual({ v: 1, secretId: secretIds.todoist, version: 2, ...valueTwo });
-        expect(previous === null ? null : newKeyOnly.decryptJson(previous)).toEqual({ v: 1, secretId: secretIds.todoist, version: 1, ...valueOne });
+        expect(current === null ? null : newKeyOnly.decryptJson(current, secretValueContext(secretIds.todoist, 2))).toEqual({ v: 1, secretId: secretIds.todoist, version: 2, ...valueTwo });
+        expect(previous === null ? null : newKeyOnly.decryptJson(previous, secretValueContext(secretIds.todoist, 1))).toEqual({ v: 1, secretId: secretIds.todoist, version: 1, ...valueOne });
         await expect(rawVersionCipher(db, secretIds.github, 1)).resolves.toBeNull();
         await expect(
           db.repositories.secrets.rollback({
@@ -3392,7 +3449,7 @@ export const secretRepositorySuite = (driver: string, openDb: OpenLedgerDb): voi
           }),
         ).resolves.toMatchObject({ ok: true, value: { secret: { currentVersion: 3 } } });
         const restored = await rawVersionCipher(db, secretIds.todoist, 3);
-        expect(restored === null ? null : newKeyOnly.decryptJson(restored)).toEqual({ v: 1, secretId: secretIds.todoist, version: 3, ...valueOne });
+        expect(restored === null ? null : newKeyOnly.decryptJson(restored, secretValueContext(secretIds.todoist, 3))).toEqual({ v: 1, secretId: secretIds.todoist, version: 3, ...valueOne });
       } finally {
         await db.close();
       }

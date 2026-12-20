@@ -21,11 +21,13 @@ const imageRepositoryPattern = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\.[a-z0-9-]+)*(?
 const secretLikeKey = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/u;
 const configMapName = 'ztab-server-config';
 const serverEnvSecret = 'ztab-server-env';
+const brokerCallerSecret = 'ztab-broker-caller';
 const providerAdapterKeys: readonly string[] = ['ZTAB_GMAIL_ADAPTER', 'ZTAB_DRIVE_ADAPTER', 'ZTAB_HTTP_ADAPTER'];
 const pinnedServerSettings: ReadonlyMap<string, string> = new Map([
   ['ZTAB_RELEASE_ENABLED', 'false'],
   ['ZTAB_OWNER_ALLOW_REMOTE', 'false'],
   ['ZTAB_DB_DRIVER', 'pglite'],
+  ['ZTAB_BROKER_TOKEN_FILE', '/run/ztab-broker/caller-token'],
 ]);
 const providerCustodyKey = /^(?:GOOGLE_|ZTAB_FAKE_)|_ADAPTER$|^ZTAB_BROKER_URL$/u;
 const brokerOriginPattern = /^http:\/\/ztab-broker\.ztab-broker\.svc\.cluster\.local:[0-9]{1,5}$/u;
@@ -52,7 +54,7 @@ const serverWorkload: WorkloadIdentity = {
   name: 'ztab-server',
   serviceAccountName: 'ztab-server',
   app: 'ztab-server',
-  secrets: [serverEnvSecret],
+  secrets: [serverEnvSecret, brokerCallerSecret],
   configMaps: [configMapName],
   serverEnv: true,
 };
@@ -458,7 +460,7 @@ const configKeyViolations = (source: string, data: Readonly<Record<string, strin
     if (pinned !== undefined && value !== pinned) add('server-config', `${key} must be ${pinned}`);
     if (key === 'ZTAB_WS_AGENT_AUTH') add('server-config', 'ZTAB_WS_AGENT_AUTH is test-only');
     if (key.startsWith('GOOGLE_') || key.startsWith('ZTAB_FAKE_')) add('custody', `${key} is forbidden on the server`);
-    if (secretLikeKey.test(key)) add('no-secret-objects', `${key} belongs in the secret contract`);
+    if (secretLikeKey.test(key) && pinned === undefined) add('no-secret-objects', `${key} belongs in the secret contract`);
     if (providerAdapterKeys.includes(key) && value !== 'fake') {
       add('custody', `${key} must be fake: ZTAB holds no provider token and calls providers only through the broker`);
     }
