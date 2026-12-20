@@ -59,6 +59,7 @@ COPY core ./core
 COPY adapters ./adapters
 COPY apps/server ./apps/server
 COPY apps/cli ./apps/cli
+COPY scripts/prod-1/envelope.ts scripts/prod-1/backup-dir.ts scripts/prod-1/off-node-target.ts scripts/prod-1/off-node-backup.ts ./scripts/prod-1/
 COPY --chmod=755 apps/cli/ztab-owner /usr/local/bin/ztab
 COPY --from=build /app/dist/web ./dist/web
 COPY --from=build /app/dist/cli ./dist/cli

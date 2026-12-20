@@ -1,0 +1,102 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ztab-default-deny
+  labels:
+    app.kubernetes.io/part-of: ztab
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ztab-server-from-ingress
+  labels:
+    app.kubernetes.io/part-of: ztab
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ztab-server
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              zero-trust-ai-bridge/ingress-controller: 'true'
+      ports:
+        - protocol: TCP
+          port: 47310
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ztab-server-egress
+  labels:
+    app.kubernetes.io/part-of: ztab
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ztab-server
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ztab-egress
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ztab-filtering-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ztab-broker
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ztab-broker
+      ports:
+        - protocol: TCP
+          port: 47320
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ztab-off-node-backup-egress
+  labels:
+    app.kubernetes.io/part-of: ztab
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ztab-off-node-backup
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ztab-egress
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ztab-filtering-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ztab-egress
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ztab-egress-proxy
+      ports:
+        - protocol: TCP
+          port: 3129

@@ -13,13 +13,16 @@ import {
   auditRestoreMarkerLine,
   backupManifestSchema,
   backupManifestV2UnsignedSchema,
+  corruptAuditAnchorMessage,
   EXIT_CODE_BY_ERROR_CODE,
+  firstCorruptAuditAnchorLine,
   parseAuditAnchorHistory,
   type AuditVerifyOutput,
   type BackupCreateOutput,
 } from '#core/contract/index.js';
 import { canonicalize, conflict, err, internal, ok, validation, type AppError, type Result } from '#core/domain/index.js';
 
+import { readAuditAnchorFile } from './anchor.js';
 import { parseEnv } from './env.js';
 import { assertServerLockNotLive, serverLockPath } from './server-lock.js';
 
@@ -186,6 +189,8 @@ const verifyAnchors = async (
   head: AuditVerifyOutput,
   findBySeq: (seq: number) => Promise<{ hash: string } | null>,
 ): Promise<Result<{ forceRequired: boolean }, AppError>> => {
+  const corrupt = firstCorruptAuditAnchorLine(anchorContents);
+  if (corrupt !== null) return err(internal(corruptAuditAnchorMessage(corrupt)));
   let forceRequired = false;
   for (const anchor of parseAuditAnchorHistory(anchorContents).anchorsSinceLastRestore) {
     if (anchor.seq === 0) continue;
@@ -215,14 +220,6 @@ const bindLegacyCiphertext = async (
     return ok((await legacyCiphertext.upgrade()).total);
   } catch {
     return err(internal('Legacy encrypted payload failed authentication; the backup was not restored'));
-  }
-};
-
-const readAnchor = async (path: string): Promise<string> => {
-  try {
-    return await readFile(path, 'utf8');
-  } catch {
-    return '';
   }
 };
 
@@ -404,7 +401,7 @@ export const restore = async (options: RestoreOptions = {}): Promise<Result<Rest
       if (!verified.ok) return verified;
       const matchingHead = verifyRestoredHead(verified.value, backup.value.manifest.auditHead);
       if (!matchingHead.ok) return matchingHead;
-      const anchors = await verifyAnchors(await readAnchor(env.ZTAB_AUDIT_ANCHOR_FILE), matchingHead.value, (seq) =>
+      const anchors = await verifyAnchors(await readAuditAnchorFile(env.ZTAB_AUDIT_ANCHOR_FILE), matchingHead.value, (seq) =>
         db.repositories.auditEvents.findBySeq(seq),
       );
       if (!anchors.ok) return anchors;

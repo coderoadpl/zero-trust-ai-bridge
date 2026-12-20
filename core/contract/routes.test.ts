@@ -5,6 +5,7 @@ import {
   anchorContradicted,
   auditAnchorLine,
   auditRestoreMarkerLine,
+  firstCorruptAuditAnchorLine,
   parseAuditAnchorHistory,
   parseLastAuditAnchor,
 } from './audit-anchor.js';
@@ -368,6 +369,15 @@ describe('project submit input', () => {
 });
 
 describe('audit anchors', () => {
+  it('locates the first line that is neither an anchor nor a restore marker', () => {
+    const marker = auditRestoreMarkerLine({ kind: 'restore', at: '2026-09-22T08:00:00.000Z', from: '/backups/one', forced: false, seq: 1, hash: 'h' });
+    expect(firstCorruptAuditAnchorLine('')).toBeNull();
+    expect(firstCorruptAuditAnchorLine(`${auditAnchorLine({ seq: 1, hash: 'h' })}\n${marker}`)).toBeNull();
+    expect(firstCorruptAuditAnchorLine(`${auditAnchorLine({ seq: 1, hash: 'h' })}{`)).toBe(2);
+    expect(firstCorruptAuditAnchorLine(`${marker}${JSON.stringify({ seq: 'nope', hash: 'head' })}\n`)).toBe(2);
+    expect(firstCorruptAuditAnchorLine('[]\n')).toBe(1);
+  });
+
   it('ignores invalid stored anchor shapes', () => {
     expect(parseLastAuditAnchor(`${JSON.stringify({ seq: 'nope', hash: 'head' })}\n`)).toBeNull();
   });

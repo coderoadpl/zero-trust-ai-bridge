@@ -1,0 +1,104 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ztab-off-node-backup
+  labels:
+    app.kubernetes.io/name: ztab-off-node-backup
+    app.kubernetes.io/part-of: ztab
+spec:
+  suspend: true
+  schedule: '23 */6 * * *'
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: ztab-off-node-backup
+            app.kubernetes.io/part-of: ztab
+        spec:
+          restartPolicy: Never
+          serviceAccountName: ztab-off-node-backup
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          dnsPolicy: None
+          dnsConfig:
+            nameservers: [192.0.2.53]
+            searches: []
+            options:
+              - name: ndots
+                value: '1'
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: ztab-server
+          containers:
+            - name: ship
+              image: ztab-server
+              imagePullPolicy: IfNotPresent
+              command:
+                - node
+                - --import
+                - tsx
+                - scripts/prod-1/off-node-backup.ts
+                - --backup-root
+                - /data/backups
+                - --config
+                - /run/ztab-backup/config.json
+              env:
+                - name: NODE_USE_ENV_PROXY
+                  value: '1'
+                - name: HTTPS_PROXY
+                  value: http://ztab-egress-proxy.ztab-egress.svc.cluster.local:3129
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+                  ephemeral-storage: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: data
+                  mountPath: /data/backups
+                  subPath: backups
+                  readOnly: true
+                - name: shipping
+                  mountPath: /run/ztab-backup
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: ztab-data
+                readOnly: true
+            - name: shipping
+              secret:
+                secretName: ztab-off-node-backup
+                defaultMode: 256
+            - name: tmp
+              emptyDir:
+                sizeLimit: 128Mi

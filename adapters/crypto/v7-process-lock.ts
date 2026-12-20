@@ -43,22 +43,27 @@ const processScope = async () => ({
   namespace: z.string().regex(/^pid:\[[0-9]+\]$/u).parse(await readlink('/proc/self/ns/pid')).slice(5, -1),
 });
 
-const hasOtherIntent = async (directory: string, local: string, scope: Awaited<ReturnType<typeof processScope>>) => {
+export type V7ForeignHolderProbe = (marker: string) => Promise<boolean>;
+
+const hasOtherIntent = async (directory: string, local: string, scope: Awaited<ReturnType<typeof processScope>>,
+  foreignHolderLive: V7ForeignHolderProbe | undefined) => {
   for (const name of await readdir(directory)) {
     if (name === local || !isV7ProcessLockMarker(name)) continue;
     const parsed = lockName.safeParse(name);
     if (!parsed.success) return true;
     const [boot, namespace, pid, start] = parsed.data.slice(lockPrefix.length).split('.');
     if (boot === scope.boot) {
-      if (namespace !== scope.namespace || !pid) return true;
-      if (await processStart(pid) === start) return true;
+      if (!pid) return true;
+      if (namespace !== scope.namespace) {
+        if (!foreignHolderLive || await foreignHolderLive(name)) return true;
+      } else if (await processStart(pid) === start) return true;
     }
     await removeIntent(join(directory, name));
   }
   return false;
 };
 
-export const acquireV7ProcessLock = async (directory: string) => {
+export const acquireV7ProcessLock = async (directory: string, foreignHolderLive?: V7ForeignHolderProbe) => {
   const scope = await processScope();
   const pid = String(process.pid);
   if (await readlink('/proc/self') !== pid) return err(validation('Expected local v7 PID namespace'));
@@ -70,7 +75,7 @@ export const acquireV7ProcessLock = async (directory: string) => {
   await mkdir(marker, { mode: 0o700 });
   const release = () => removeIntent(marker);
   try {
-    if (!await hasOtherIntent(directory, name, scope)) return ok({ release });
+    if (!await hasOtherIntent(directory, name, scope, foreignHolderLive)) return ok({ marker: name, release });
   } catch (error) {
     await release();
     throw error;

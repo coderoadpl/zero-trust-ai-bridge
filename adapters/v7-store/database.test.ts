@@ -1,10 +1,10 @@
 import { createHash, randomUUID, sign } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, readlink, rm, rmdir, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { PGlite } from '@electric-sql/pglite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { generateV7KeyPair } from '#adapters/crypto/v7-keys.ts';
 import { v7ObjectId } from '#adapters/crypto/v7-object-id.ts';
@@ -12,7 +12,7 @@ import { sealV7StoredVersion } from '#adapters/crypto/v7-record.ts';
 import { encodeV7StoredVersion, parseV7StoredVersion, v7SigningBytes, v7TrialStaticHeader } from '#core/contract/v7-record.ts';
 import { v7ObjectLimits } from '#core/contract/v7-relay.ts';
 
-import { openV7ObjectStore } from './database.ts';
+import { openV7ObjectStore, v7MarkerLease } from './database.ts';
 
 const identity = ['https://v7.invalid', 'trial-tenant', 'trial-signer'] as const;
 const id = (i: number) => createHash('sha256').update(String(i)).digest('base64url');
@@ -111,6 +111,48 @@ describe('v7-only persisted object limits', () => {
     await writeFile(legacy, format);
     const recovered = await openV7ObjectStore(root, identity);
     await recovered.close();
+  }), 20_000);
+
+  it('recovers from a crashed writer in another PID namespace only after its lease expires', () => withDirectory(async (root) => {
+    const db = await openV7ObjectStore(root, identity);
+    await db.close();
+    const boot = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
+    const other = (await readlink('/proc/self/ns/pid')) === 'pid:[1]' ? 2 : 1;
+    const crashed = `.v7-lock-${boot}.${other}.1.0.${randomUUID()}`;
+    await mkdir(join(root, crashed));
+    const refreshed = new Date(Date.now() - v7MarkerLease.staleMs + 5_000);
+    await utimes(join(root, crashed), refreshed, refreshed);
+    await expect(openV7ObjectStore(root, identity)).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(await readdir(root)).toContain(crashed);
+    const expired = new Date(refreshed.getTime() - 5_000);
+    await utimes(join(root, crashed), expired, expired);
+    const recovered = await openV7ObjectStore(root, identity);
+    try {
+      expect(await readdir(root)).not.toContain(crashed);
+    } finally {
+      await recovered.close();
+    }
+  }), 20_000);
+
+  it('keeps its own marker lease fresh while open and reports a lease it can no longer refresh', () => withDirectory(async (root) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let now = Date.parse('2026-12-01T00:00:00.000Z');
+    const lost = vi.fn<(error: unknown) => void>();
+    const db = await openV7ObjectStore(root, identity, { now: () => now, onLost: lost });
+    try {
+      const marker = (await readdir(root)).find((name) => name.startsWith('.v7-lock-'));
+      if (!marker) throw new Error('Missing writer marker');
+      await vi.waitFor(async () => { expect((await stat(join(root, marker))).mtimeMs).toBe(now); });
+      now += v7MarkerLease.refreshMs;
+      await vi.advanceTimersByTimeAsync(v7MarkerLease.refreshMs);
+      await vi.waitFor(async () => { expect((await stat(join(root, marker))).mtimeMs).toBe(now); });
+      await rmdir(join(root, marker));
+      await vi.advanceTimersByTimeAsync(v7MarkerLease.refreshMs);
+      await vi.waitFor(() => { expect(lost).toHaveBeenCalledWith(expect.objectContaining({ code: 'ENOENT' })); });
+    } finally {
+      vi.useRealTimers();
+      await db.close();
+    }
   }), 20_000);
 
   it('boots a stopped snapshot at the same origin and refuses legacy or ambiguous formats', () => withDirectory(async (root) => {
