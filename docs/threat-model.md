@@ -1222,12 +1222,17 @@ validated commit. The broker refuses to start without a readable
 provider token. The server refuses an environment that sets `ZTAB_BROKER_URL`
 without `ZTAB_BROKER_TOKEN_FILE`, and refuses to boot when that file is missing,
 not a regular file, readable by group or others, or malformed. The custody split
-holds: the owner provisions the caller token as its own key in
-`ztab-server-env` and in `ztab-broker-tokens`; the server never receives the
+holds: the owner provisions the caller token in the dedicated
+`ztab-broker-caller` Secret (key `caller-token`), apart from `ztab-server-env`
+and the provider token. An init container copies it into a memory-backed
+`emptyDir` at `/run/ztab-broker/caller-token` with mode `0600`, and the broker's
+`BROKER_CALLER_TOKEN_FILE` holds the same value
+([prod-1 deployment](ops/prod-1-deployment.md)). The server never receives the
 provider token, and the caller token only grants what ZTAB can already ask the
 broker for (X7). Network policy still limits who can reach the broker; the
-bearer stops a peer that gets past it. Rotate the caller token by updating both
-Secrets and restarting the broker and then the server. The first read tuple's projection excludes `attributes`.
+bearer stops a peer that gets past it. Rotate the caller token by updating
+`ztab-broker-caller` and the broker's copy, then restarting the broker and then
+the server. The first read tuple's projection excludes `attributes`.
 Only load a provider token when the registrar, DNS operator and machine that
 both ends TLS and runs the app are the owner's alone. A separate reviewed
 promotion and acceptance is required for any additional or write operation.
