@@ -1,7 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
-import type { AnyPgColumn } from 'drizzle-orm/pg-core';
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { PgliteDatabase } from 'drizzle-orm/pglite';
 import { z } from 'zod';
@@ -68,7 +67,6 @@ const decryptedString = (encryptor: EncryptorPort, value: EncryptedBlob, context
 
 const iso = (value: string): string => new Date(value).toISOString();
 
-const holdsPayload = (column: AnyPgColumn): SQL<boolean> => sql<boolean>`${column} is not null`;
 
 const nullableIso = (value: string | null): string | null => (value === null ? null : iso(value));
 
@@ -116,12 +114,6 @@ const computePayloadHash = (hasher: HasherPort, payload: JsonValue): string =>
 
 const computeAuditHash = (hasher: HasherPort, event: Omit<AuditEventPlaintext, 'payload' | 'hash'>): string =>
   hasher.sha256Hex(`${event.prevHash}${canonicalize(auditHashInput(event))}`);
-
-const addCount = (counts: KeyRotationCounts, key: Exclude<keyof KeyRotationCounts, 'total'>, present: boolean): void => {
-  if (!present) return;
-  counts[key] += 1;
-  counts.total += 1;
-};
 
 const connectionFromRow = (
   encryptor: EncryptorPort,
@@ -352,29 +344,22 @@ export const createLedgerRepositories = (
   };
 
   const countEncryptedBlobsWithin = async (tx: LedgerDb): Promise<KeyRotationCounts> => {
-    const counts = emptyKeyRotationCounts();
-    const connections = await tx.select().from(schema.googleConnections);
-    for (const row of connections) {
-      addCount(counts, 'googleConnectionRefreshTokens', true);
-      addCount(counts, 'googleConnectionAccessTokens', row.accessTokenCipher !== null);
-    }
-    const operations = await tx.select().from(schema.operationRecords);
-    for (const row of operations) {
-      addCount(counts, 'operationInputs', row.input !== null);
-      addCount(counts, 'operationPreStates', row.preState !== null);
-      addCount(counts, 'operationPreviews', row.preview !== null);
-      addCount(counts, 'operationResultPreviews', row.resultPreview !== null);
-      addCount(counts, 'operationResults', row.result !== null);
-    }
-    const audit = await tx.select().from(schema.auditEvents);
-    for (const row of audit) {
-      addCount(counts, 'auditPayloads', row.payload !== null);
-    }
-    const secretVersions = await tx.select().from(schema.secretVersions);
-    for (const row of secretVersions) {
-      addCount(counts, 'secretValues', row.valueCipher !== null);
-    }
-    return counts;
+    const [connections] = await tx
+      .select({ googleConnectionRefreshTokens: count(), googleConnectionAccessTokens: count(schema.googleConnections.accessTokenCipher) })
+      .from(schema.googleConnections);
+    const [operations] = await tx
+      .select({
+        operationInputs: count(schema.operationRecords.input),
+        operationPreStates: count(schema.operationRecords.preState),
+        operationPreviews: count(schema.operationRecords.preview),
+        operationResultPreviews: count(schema.operationRecords.resultPreview),
+        operationResults: count(schema.operationRecords.result),
+      })
+      .from(schema.operationRecords);
+    const [audit] = await tx.select({ auditPayloads: count(schema.auditEvents.payload) }).from(schema.auditEvents);
+    const [secretVersions] = await tx.select({ secretValues: count(schema.secretVersions.valueCipher) }).from(schema.secretVersions);
+    const perColumn = { ...emptyKeyRotationCounts(), ...connections, ...operations, ...audit, ...secretVersions, total: 0 };
+    return { ...perColumn, total: Object.values(perColumn).reduce((sum, value) => sum + value, 0) };
   };
 
   const rotateEncryptedBlobsWithin = (tx: LedgerDb, target: EncryptorPort): Promise<KeyRotationCounts> =>
@@ -1316,57 +1301,38 @@ export const createLedgerRepositories = (
     sweepRetention: async (input) =>
       db.transaction(async (tx) => {
         const releasePayloads = await purgeSettledReleasePayloadsWithin(tx, input.purgeBeforeIso);
-        const rows = await tx
+        const purgeableOperations = and(
+          isNotNull(schema.operationRecords.finishedAt),
+          sql`${schema.operationRecords.finishedAt} < ${input.purgeBeforeIso}`,
+          sql`(${schema.operationRecords.input} is not null or ${schema.operationRecords.preState} is not null or ${schema.operationRecords.preview} is not null or ${schema.operationRecords.resultPreview} is not null or ${schema.operationRecords.result} is not null)`,
+        );
+        const purgeableAuditPayloads = and(
+          sql`${schema.auditEvents.at} < ${input.purgeBeforeIso}`,
+          isNotNull(schema.auditEvents.callKind),
+          isNotNull(schema.auditEvents.payload),
+        );
+        const [operations = { records: 0, inputs: 0, preStates: 0, previews: 0, resultPreviews: 0, results: 0 }] = await tx
           .select({
-            id: schema.operationRecords.id,
-            input: holdsPayload(schema.operationRecords.input),
-            preState: holdsPayload(schema.operationRecords.preState),
-            preview: holdsPayload(schema.operationRecords.preview),
-            resultPreview: holdsPayload(schema.operationRecords.resultPreview),
-            result: holdsPayload(schema.operationRecords.result),
+            records: count(),
+            inputs: count(schema.operationRecords.input),
+            preStates: count(schema.operationRecords.preState),
+            previews: count(schema.operationRecords.preview),
+            resultPreviews: count(schema.operationRecords.resultPreview),
+            results: count(schema.operationRecords.result),
           })
           .from(schema.operationRecords)
-          .where(
-            and(
-              sql`${schema.operationRecords.finishedAt} is not null`,
-              sql`${schema.operationRecords.finishedAt} < ${input.purgeBeforeIso}`,
-              sql`(${schema.operationRecords.input} is not null or ${schema.operationRecords.preState} is not null or ${schema.operationRecords.preview} is not null or ${schema.operationRecords.resultPreview} is not null or ${schema.operationRecords.result} is not null)`,
-            ),
-          );
-        const auditRows = await tx
-          .select({ id: schema.auditEvents.id })
-          .from(schema.auditEvents)
-          .where(
-            and(
-              sql`${schema.auditEvents.at} < ${input.purgeBeforeIso}`,
-              sql`${schema.auditEvents.callKind} is not null`,
-              sql`${schema.auditEvents.payload} is not null`,
-            ),
-          );
-        const counts = rows.reduce(
-          (total, row) => ({
-            records: total.records + 1,
-            inputs: total.inputs + Number(row.input),
-            preStates: total.preStates + Number(row.preState),
-            previews: total.previews + Number(row.preview),
-            resultPreviews: total.resultPreviews + Number(row.resultPreview),
-            results: total.results + Number(row.result),
-          }),
-          { records: 0, inputs: 0, preStates: 0, previews: 0, resultPreviews: 0, results: 0 },
-        );
-        if (rows.length > 0) {
+          .where(purgeableOperations);
+        const [audit = { payloads: 0 }] = await tx.select({ payloads: count() }).from(schema.auditEvents).where(purgeableAuditPayloads);
+        if (operations.records > 0) {
           await tx
             .update(schema.operationRecords)
             .set({ input: null, preState: null, preview: null, resultPreview: null, result: null, preStatePurgedAt: input.purgedAt })
-            .where(inArray(schema.operationRecords.id, rows.map((row) => row.id)));
+            .where(purgeableOperations);
         }
-        if (auditRows.length > 0) {
-          await tx
-            .update(schema.auditEvents)
-            .set({ payload: null })
-            .where(inArray(schema.auditEvents.id, auditRows.map((row) => row.id)));
+        if (audit.payloads > 0) {
+          await tx.update(schema.auditEvents).set({ payload: null }).where(purgeableAuditPayloads);
         }
-        return { ...counts, auditPayloads: auditRows.length, ...(releasePayloads > 0 ? { releasePayloads } : {}) };
+        return { ...operations, auditPayloads: audit.payloads, ...(releasePayloads > 0 ? { releasePayloads } : {}) };
       }),
   },
   };

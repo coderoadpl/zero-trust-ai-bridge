@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAesGcmEncryptor } from '#adapters/crypto/encryptor.js';
 import { sha256Hasher } from '#adapters/crypto/hasher.js';
 import type { EncryptedBlob, JsonValue } from '#core/domain/index.js';
-import type { OperationRecordPlaintext } from '#core/server/index.js';
+import type { AuditAppendInput, OperationRecordPlaintext } from '#core/server/index.js';
 
 import { migrationsFolder } from './client.js';
 import { countLegacyEncryptedBlobs, encryptedBlobKeyIds, upgradeLegacyEncryptedBlobs } from './encrypted-columns.js';
@@ -24,6 +24,7 @@ const masterKey = Buffer.alloc(32).toString('base64');
 const encryptor = createAesGcmEncryptor(masterKey, 'scan-test');
 const longAgo = '2026-01-01T00:00:00.000Z';
 const ledgerRows = LEDGER_SCAN_BATCH_ROWS * 3 + 5;
+const secretRows = LEDGER_SCAN_BATCH_ROWS + 3;
 const jsonbTypeId = 3802;
 const tempDirs: string[] = [];
 
@@ -108,11 +109,53 @@ const ledgerPayloadReads = (observed: readonly ObservedQuery[]) =>
   observed.filter(
     ({ text, result }) =>
       /^\s*select/iu.test(text) &&
-      /"(operation_records|audit_events)"/u.test(text) &&
+      /"(operation_records|audit_events|secret_versions)"/u.test(text) &&
       result.fields.some((field) => field.dataTypeID === jsonbTypeId),
   );
 
-describe('ledger scans over large operation_records and audit_events tables', () => {
+const ownerEvent = (action: AuditAppendInput['action'], secretId?: string): AuditAppendInput => ({
+  id: randomUUID(),
+  at: longAgo,
+  actor: { kind: 'owner', authId: null },
+  action,
+  subject: secretId === undefined ? {} : { secretId },
+  callKind: null,
+  payload: {},
+});
+
+const seedSecrets = async (repositories: ReturnType<typeof createLedgerRepositories>): Promise<void> => {
+  const poolId = randomUUID();
+  await expect(
+    repositories.secrets.createPool({
+      pool: { id: poolId, name: 'scans', description: 'scan pool', createdAt: longAgo, updatedAt: longAgo },
+      auditEvent: ownerEvent('secret.pool_created'),
+    }),
+  ).resolves.toMatchObject({ ok: true });
+  for (let row = 0; row < secretRows; row += 1) {
+    const id = randomUUID();
+    await expect(
+      repositories.secrets.create({
+        secret: {
+          id,
+          poolId,
+          name: `scan-${String(row)}`,
+          description: 'scan secret',
+          placement: { kind: 'header', name: 'Authorization', scheme: 'bearer' },
+          hosts: [{ host: 'api.example.com', scheme: 'https' }],
+          extraRequestHeaders: [],
+          approvalPolicy: 'batch',
+          rateLimit: { callsPerMinute: 60, callsPerDay: 2000 },
+          graceSeconds: 0,
+          createdAt: longAgo,
+        },
+        value: { kind: 'token', value: `scan-secret-value-${String(row)}` },
+        auditEvent: ownerEvent('secret.created', id),
+      }),
+    ).resolves.toMatchObject({ ok: true });
+  }
+};
+
+describe('ledger scans over large ledger and secret tables', () => {
   it('read payload rows in bounded keyset batches during the boot checks, key rotation, legacy upgrade, retention and audit listing', async () => {
     const { client, db, repositories } = await openLedger();
     try {
@@ -130,6 +173,8 @@ describe('ledger scans over large operation_records and audit_events tables', ()
           payload: { body: 'z'.repeat(256) },
         });
       }
+      await seedSecrets(repositories);
+      const auditRows = ledgerRows + secretRows + 1;
       const observed = observeQueries(client);
 
       await expect(countLegacyEncryptedBlobs(db)).resolves.toBe(ledgerRows);
@@ -138,14 +183,12 @@ describe('ledger scans over large operation_records and audit_events tables', ()
         operationInputs: ledgerRows,
       });
       await expect(countLegacyEncryptedBlobs(db)).resolves.toBe(0);
-      await expect(repositories.auditEvents.verifyChain()).resolves.toMatchObject({ ok: true, value: { seq: ledgerRows } });
+      await expect(repositories.auditEvents.verifyChain()).resolves.toMatchObject({ ok: true, value: { seq: auditRows } });
       await expect(repositories.auditEvents.list({ afterSeq: 3, limit: 4 })).resolves.toMatchObject([{ seq: 4 }, { seq: 5 }, { seq: 6 }, { seq: 7 }]);
+      const dryRunCounts = await repositories.maintenance.countEncryptedBlobs();
+      expect(dryRunCounts).toMatchObject({ operationInputs: ledgerRows, operationResults: ledgerRows, auditPayloads: auditRows, secretValues: secretRows });
       const nextKey = randomBytes(32).toString('base64');
-      await expect(repositories.maintenance.rotateEncryptedBlobs(createAesGcmEncryptor(nextKey, 'scan-next'))).resolves.toMatchObject({
-        operationInputs: ledgerRows,
-        operationResults: ledgerRows,
-        auditPayloads: ledgerRows,
-      });
+      await expect(repositories.maintenance.rotateEncryptedBlobs(createAesGcmEncryptor(nextKey, 'scan-next'))).resolves.toEqual(dryRunCounts);
       await expect(repositories.maintenance.encryptedBlobKeyIds?.()).resolves.toEqual(['scan-next']);
       await expect(
         repositories.maintenance.sweepRetention({ purgeBeforeIso: '2026-06-01T00:00:00.000Z', purgedAt: '2026-06-01T00:00:00.000Z' }),
@@ -157,5 +200,5 @@ describe('ledger scans over large operation_records and audit_events tables', ()
     } finally {
       await client.close();
     }
-  });
+  }, 120_000);
 });

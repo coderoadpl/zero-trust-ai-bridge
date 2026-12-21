@@ -13,6 +13,10 @@ import * as schema from './schema.js';
 type EncryptedColumnsDb = PgliteDatabase<typeof schema> | NodePgDatabase<typeof schema>;
 type CountKey = Exclude<keyof KeyRotationCounts, 'total'>;
 type OperationColumn = 'input' | 'preState' | 'preview' | 'resultPreview' | 'result';
+interface SecretVersionKey {
+  secretId: string;
+  version: number;
+}
 
 const operationPurposes: Record<OperationColumn, EncryptionPurpose> = {
   input: 'operation_record.input',
@@ -143,21 +147,40 @@ export const rewriteEncryptedBlobsWithin = async (
       }
     }
   }
-  const liveSecretVersions = tx.select().from(schema.secretVersions).where(isNotNull(schema.secretVersions.valueCipher));
-  const secretVersions = plan.rewrite === undefined ? await liveSecretVersions : await liveSecretVersions.for('update');
-  for (const row of secretVersions) {
-    const valueCipher = next(row.valueCipher, secretValueContext(row.secretId, row.version), 'secretValues');
-    if (valueCipher !== undefined) {
-      await tx
-        .update(schema.secretVersions)
-        .set({ valueCipher })
+  const secretVersionBatches = keysetBatches(
+    (after: SecretVersionKey | undefined, limit) => {
+      const page = tx
+        .select()
+        .from(schema.secretVersions)
         .where(
           and(
-            eq(schema.secretVersions.secretId, row.secretId),
-            eq(schema.secretVersions.version, row.version),
             isNotNull(schema.secretVersions.valueCipher),
+            after === undefined
+              ? undefined
+              : sql`(${schema.secretVersions.secretId}, ${schema.secretVersions.version}) > (${after.secretId}::uuid, ${after.version}::integer)`,
           ),
-        );
+        )
+        .orderBy(asc(schema.secretVersions.secretId), asc(schema.secretVersions.version))
+        .limit(limit);
+      return plan.rewrite === undefined ? page : page.for('update');
+    },
+    (row): SecretVersionKey => ({ secretId: row.secretId, version: row.version }),
+  );
+  for await (const secretVersions of secretVersionBatches) {
+    for (const row of secretVersions) {
+      const valueCipher = next(row.valueCipher, secretValueContext(row.secretId, row.version), 'secretValues');
+      if (valueCipher !== undefined) {
+        await tx
+          .update(schema.secretVersions)
+          .set({ valueCipher })
+          .where(
+            and(
+              eq(schema.secretVersions.secretId, row.secretId),
+              eq(schema.secretVersions.version, row.version),
+              isNotNull(schema.secretVersions.valueCipher),
+            ),
+          );
+      }
     }
   }
   return counts;
