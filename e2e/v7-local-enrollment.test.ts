@@ -194,6 +194,7 @@ describe('local v7 console', () => {
       const challenge = join(owner, 'agent-challenge.json');
       await status(own('challenge', owner, join(seat, 'proposal.json'), proposal), 'challenge=');
       const deadline = v7ChallengeSchema.parse(JSON.parse(await readFile(challenge, 'utf8'))).body.context.expiresAt;
+      await effectRuntime.afterV7ForecastHorizon();
       let now = Date.now();
       const confirm = effectRuntime.confirmV7SeatStatus;
       const planted = vi.spyOn(effectRuntime, 'confirmV7SeatStatus').mockImplementation((gate, format, output) => confirm(gate, (permit) => {
