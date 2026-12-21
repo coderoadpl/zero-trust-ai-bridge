@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { PgliteDatabase } from 'drizzle-orm/pglite';
 import { z } from 'zod';
@@ -41,10 +42,12 @@ import {
   accessTokenContext,
   auditPayloadContext,
   emptyKeyRotationCounts,
+  encryptedBlobKeyIds,
   operationContext,
   refreshTokenContext,
   rewriteEncryptedBlobsWithin,
 } from './encrypted-columns.js';
+import { keysetBatches } from './keyset.js';
 import * as schema from './schema.js';
 import { createReleaseRepository, purgeSettledReleasePayloadsWithin } from './release-repository.js';
 import { createSecretRepository } from './secret-repository.js';
@@ -64,6 +67,8 @@ const decryptedString = (encryptor: EncryptorPort, value: EncryptedBlob, context
   z.string().parse(encryptor.decryptJson(value, context));
 
 const iso = (value: string): string => new Date(value).toISOString();
+
+const holdsPayload = (column: AnyPgColumn): SQL<boolean> => sql<boolean>`${column} is not null`;
 
 const nullableIso = (value: string | null): string | null => (value === null ? null : iso(value));
 
@@ -116,10 +121,6 @@ const addCount = (counts: KeyRotationCounts, key: Exclude<keyof KeyRotationCount
   if (!present) return;
   counts[key] += 1;
   counts.total += 1;
-};
-
-const addKid = (kids: Set<string>, blob: EncryptedBlob | null): void => {
-  if (blob !== null) kids.add(blob.kid);
 };
 
 const connectionFromRow = (
@@ -374,32 +375,6 @@ export const createLedgerRepositories = (
       addCount(counts, 'secretValues', row.valueCipher !== null);
     }
     return counts;
-  };
-
-  const encryptedBlobKeyIdsWithin = async (tx: LedgerDb): Promise<readonly string[]> => {
-    const kids = new Set<string>();
-    const connections = await tx.select().from(schema.googleConnections);
-    for (const row of connections) {
-      addKid(kids, row.refreshTokenCipher);
-      addKid(kids, row.accessTokenCipher);
-    }
-    const operations = await tx.select().from(schema.operationRecords);
-    for (const row of operations) {
-      addKid(kids, row.input);
-      addKid(kids, row.preState);
-      addKid(kids, row.preview);
-      addKid(kids, row.resultPreview);
-      addKid(kids, row.result);
-    }
-    const audit = await tx.select().from(schema.auditEvents);
-    for (const row of audit) {
-      addKid(kids, row.payload);
-    }
-    const secretVersions = await tx.select().from(schema.secretVersions);
-    for (const row of secretVersions) {
-      addKid(kids, row.valueCipher);
-    }
-    return [...kids].sort();
   };
 
   const rotateEncryptedBlobsWithin = (tx: LedgerDb, target: EncryptorPort): Promise<KeyRotationCounts> =>
@@ -1116,36 +1091,60 @@ export const createLedgerRepositories = (
       const row = optionalRow(rows);
       return row === null ? null : auditEventFromRow(encryptor, row);
     },
-    list: async () => {
-      const rows = await db.select().from(schema.auditEvents).orderBy(asc(schema.auditEvents.seq));
+    list: async (query = {}) => {
+      const filtered = db
+        .select()
+        .from(schema.auditEvents)
+        .where(
+          and(
+            query.afterSeq === undefined ? undefined : gt(schema.auditEvents.seq, query.afterSeq),
+            query.since === undefined ? undefined : gte(schema.auditEvents.at, iso(query.since)),
+            query.callsForSecretId === undefined
+              ? undefined
+              : and(isNotNull(schema.auditEvents.callKind), sql`${schema.auditEvents.subject}->>'secretId' = ${query.callsForSecretId}`),
+          ),
+        )
+        .orderBy(asc(schema.auditEvents.seq));
+      const rows = query.limit === undefined ? await filtered : await filtered.limit(query.limit);
       return rows.map((row) => auditEventFromRow(encryptor, row));
     },
     verifyChain: async () => {
-      const rows = await db.select().from(schema.auditEvents).orderBy(asc(schema.auditEvents.seq));
+      const batches = keysetBatches(
+        (after: number | undefined, limit) =>
+          db
+            .select()
+            .from(schema.auditEvents)
+            .where(after === undefined ? undefined : gt(schema.auditEvents.seq, after))
+            .orderBy(asc(schema.auditEvents.seq))
+            .limit(limit),
+        (row) => row.seq,
+      );
       let previousHash = genesisHash;
       let head = { seq: 0, hash: genesisHash };
-      for (const row of rows) {
-        const encrypted = AuditEventSchema.parse({ ...row, at: iso(row.at) });
-        if (encrypted.prevHash !== previousHash) {
-          return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'prev_hash_mismatch' }));
-        }
-        const expectedHash = computeAuditHash(hasher, encrypted);
-        if (encrypted.hash !== expectedHash) {
-          return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'hash_mismatch' }));
-        }
-        if (encrypted.payload !== null) {
-          try {
-            const payload = encryptor.decryptJson(encrypted.payload, auditPayloadContext(encrypted.id));
-            const expectedPayloadHash = computePayloadHash(hasher, payload);
-            if (encrypted.payloadHash !== expectedPayloadHash) {
-              return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'payload_hash_mismatch' }));
-            }
-          } catch {
-            return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'payload_decrypt_failed' }));
+      for await (const rows of batches) {
+        for (const row of rows) {
+          const encrypted = AuditEventSchema.parse({ ...row, at: iso(row.at) });
+          if (encrypted.prevHash !== previousHash) {
+            return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'prev_hash_mismatch' }));
           }
+          const expectedHash = computeAuditHash(hasher, encrypted);
+          if (encrypted.hash !== expectedHash) {
+            return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'hash_mismatch' }));
+          }
+          if (encrypted.payload !== null) {
+            try {
+              const payload = encryptor.decryptJson(encrypted.payload, auditPayloadContext(encrypted.id));
+              const expectedPayloadHash = computePayloadHash(hasher, payload);
+              if (encrypted.payloadHash !== expectedPayloadHash) {
+                return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'payload_hash_mismatch' }));
+              }
+            } catch {
+              return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'payload_decrypt_failed' }));
+            }
+          }
+          previousHash = encrypted.hash;
+          head = { seq: encrypted.seq, hash: encrypted.hash };
         }
-        previousHash = encrypted.hash;
-        head = { seq: encrypted.seq, hash: encrypted.hash };
       }
       return ok(head);
     },
@@ -1312,13 +1311,20 @@ export const createLedgerRepositories = (
   releases: createReleaseRepository(db, appendAuditWithin, encryptor, events),
   maintenance: {
     countEncryptedBlobs: async () => countEncryptedBlobsWithin(db),
-    encryptedBlobKeyIds: async () => encryptedBlobKeyIdsWithin(db),
+    encryptedBlobKeyIds: async () => encryptedBlobKeyIds(db),
     rotateEncryptedBlobs: async (target) => db.transaction(async (tx) => rotateEncryptedBlobsWithin(tx, target)),
     sweepRetention: async (input) =>
       db.transaction(async (tx) => {
         const releasePayloads = await purgeSettledReleasePayloadsWithin(tx, input.purgeBeforeIso);
         const rows = await tx
-          .select()
+          .select({
+            id: schema.operationRecords.id,
+            input: holdsPayload(schema.operationRecords.input),
+            preState: holdsPayload(schema.operationRecords.preState),
+            preview: holdsPayload(schema.operationRecords.preview),
+            resultPreview: holdsPayload(schema.operationRecords.resultPreview),
+            result: holdsPayload(schema.operationRecords.result),
+          })
           .from(schema.operationRecords)
           .where(
             and(
@@ -1328,7 +1334,7 @@ export const createLedgerRepositories = (
             ),
           );
         const auditRows = await tx
-          .select()
+          .select({ id: schema.auditEvents.id })
           .from(schema.auditEvents)
           .where(
             and(
@@ -1340,11 +1346,11 @@ export const createLedgerRepositories = (
         const counts = rows.reduce(
           (total, row) => ({
             records: total.records + 1,
-            inputs: total.inputs + (row.input === null ? 0 : 1),
-            preStates: total.preStates + (row.preState === null ? 0 : 1),
-            previews: total.previews + (row.preview === null ? 0 : 1),
-            resultPreviews: total.resultPreviews + (row.resultPreview === null ? 0 : 1),
-            results: total.results + (row.result === null ? 0 : 1),
+            inputs: total.inputs + Number(row.input),
+            preStates: total.preStates + Number(row.preState),
+            previews: total.previews + Number(row.preview),
+            resultPreviews: total.resultPreviews + Number(row.resultPreview),
+            results: total.results + Number(row.result),
           }),
           { records: 0, inputs: 0, preStates: 0, previews: 0, resultPreviews: 0, results: 0 },
         );

@@ -162,6 +162,39 @@ describe('WebSocket bearer authentication on test-1 only', () => {
   });
 });
 
+describe('server memory bound on test-1', () => {
+  const mebibytes = (quantity: string): number => {
+    const match = /^(\d+)(Mi|Gi)$/u.exec(quantity);
+    if (match === null) throw new Error(`Unsupported memory quantity ${quantity}`);
+    return Number(match[1]) * (match[2] === 'Gi' ? 1024 : 1);
+  };
+
+  it('caps the V8 heap well below a container limit that leaves the VM headroom', async () => {
+    const container = z.object({
+      name: z.string(),
+      command: z.array(z.string()).optional(),
+      resources: z.object({ requests: z.object({ memory: z.string() }), limits: z.object({ memory: z.string() }) }),
+    });
+    const deployment = z.object({
+      kind: z.literal('Deployment'),
+      spec: z.object({ template: z.object({ spec: z.object({ containers: z.array(container) }) }) }),
+    });
+    const manifest = await testServerManifest('abc1234', 'localhost:30510/ztab/server:abc1234', ['10.42.0.0/24']);
+    const server = manifest
+      .split(/^---$/mu)
+      .map((document) => deployment.safeParse(parse(document)))
+      .flatMap((parsed) => (parsed.success ? parsed.data.spec.template.spec.containers : []))
+      .find(({ name }) => name === 'server');
+    const heapFlag = server?.command?.find((argument) => argument.startsWith('--max-old-space-size='));
+    const limit = mebibytes(server?.resources.limits.memory ?? '0Mi');
+
+    expect(server?.command?.slice(-3)).toEqual(['--import', 'tsx', 'apps/server/src/entry.node.ts']);
+    expect(limit).toBeLessThanOrEqual(768);
+    expect(mebibytes(server?.resources.requests.memory ?? '0Mi')).toBeLessThanOrEqual(limit);
+    expect(Number(heapFlag?.split('=')[1])).toBeLessThanOrEqual(limit / 2);
+  });
+});
+
 describe('deployment helpers', () => {
   it('ends a run with the owner-equivalence warning', () => {
     const lines = closingReportLines('abc1234');

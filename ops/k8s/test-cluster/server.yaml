@@ -100,6 +100,7 @@ spec:
       containers:
         - name: server
           image: "{{IMAGE}}"
+          command: [node, --max-old-space-size=320, --import, tsx, apps/server/src/entry.node.ts]
           envFrom:
             - configMapRef:
                 name: ztab-server-config
@@ -134,10 +135,10 @@ spec:
           resources:
             requests:
               cpu: 100m
-              memory: 256Mi
+              memory: 384Mi
             limits:
               cpu: "1"
-              memory: 1Gi
+              memory: 640Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

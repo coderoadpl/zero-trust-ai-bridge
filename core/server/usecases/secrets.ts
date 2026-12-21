@@ -694,7 +694,8 @@ export const secretUsage = async (
   if (state === null) return err(secretNotFound());
   const now = deps.clock.nowIso();
   const cursor = input.cursor ?? 0;
-  const calls = (await deps.auditEvents.list()).filter(
+  const candidates = await deps.auditEvents.list({ afterSeq: cursor, callsForSecretId: secretId, limit: input.limit + 1 });
+  const calls = candidates.filter(
     (event) => event.seq > cursor && event.callKind !== null && event.subject.secretId === secretId,
   );
   const page = calls.slice(0, input.limit);

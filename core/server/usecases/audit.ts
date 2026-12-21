@@ -29,7 +29,12 @@ export const listAuditEvents = async (
   const allowed = authorize(ctx, 'audit:read');
   if (!allowed.ok) return allowed;
   const cursor = input.cursor ?? 0;
-  const events = (await deps.auditEvents.list()).filter((event) => {
+  const candidates = await deps.auditEvents.list({
+    afterSeq: cursor,
+    limit: input.limit + 1,
+    ...(input.since === undefined ? {} : { since: input.since }),
+  });
+  const events = candidates.filter((event) => {
     if (event.seq <= cursor) return false;
     return input.since === undefined || Date.parse(event.at) >= Date.parse(input.since);
   });
