@@ -471,6 +471,7 @@ interface AuditEventListQuery {
   action?: AuditAction;
   throughSeq?: number;
   limit?: number;
+  newestFirst?: boolean;
   omitPayloads?: boolean;
 }
 

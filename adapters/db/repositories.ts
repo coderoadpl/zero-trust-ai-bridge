@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 
 import { and, asc, count, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { PgliteDatabase } from 'drizzle-orm/pglite';
 import { z } from 'zod';
 
@@ -217,6 +218,14 @@ const approvalFromRow = (row: typeof schema.approvals.$inferSelect) =>
     consumedAt: nullableIso(row.consumedAt),
     decidedAt: iso(row.decidedAt),
   });
+
+const purgeCount = z.number().int().nonnegative();
+const purgedOperationCounts = z.object({
+  rows: z.tuple([
+    z.object({ records: purgeCount, inputs: purgeCount, preStates: purgeCount, previews: purgeCount, resultPreviews: purgeCount, results: purgeCount }),
+  ]),
+});
+const purgedAuditCounts = z.object({ rows: z.tuple([z.object({ payloads: purgeCount })]) });
 
 const auditEventFromRow = (
   encryptor: EncryptorPort,
@@ -1092,7 +1101,7 @@ export const createLedgerRepositories = (
               : and(isNotNull(schema.auditEvents.callKind), sql`${schema.auditEvents.subject}->>'secretId' = ${query.callsForSecretId}`),
           ),
         )
-        .orderBy(asc(schema.auditEvents.seq));
+        .orderBy(query.newestFirst === true ? desc(schema.auditEvents.seq) : asc(schema.auditEvents.seq));
       const rows = query.limit === undefined ? await filtered : await filtered.limit(query.limit);
       return rows.map((row) => auditEventFromRow(encryptor, row));
     },
@@ -1304,38 +1313,50 @@ export const createLedgerRepositories = (
     sweepRetention: async (input) =>
       db.transaction(async (tx) => {
         const releasePayloads = await purgeSettledReleasePayloadsWithin(tx, input.purgeBeforeIso);
-        const purgeableOperations = and(
-          isNotNull(schema.operationRecords.finishedAt),
-          sql`${schema.operationRecords.finishedAt} < ${input.purgeBeforeIso}`,
-          sql`(${schema.operationRecords.input} is not null or ${schema.operationRecords.preState} is not null or ${schema.operationRecords.preview} is not null or ${schema.operationRecords.resultPreview} is not null or ${schema.operationRecords.result} is not null)`,
-        );
-        const purgeableAuditPayloads = and(
-          sql`${schema.auditEvents.at} < ${input.purgeBeforeIso}`,
-          isNotNull(schema.auditEvents.callKind),
-          isNotNull(schema.auditEvents.payload),
-        );
-        const [operations = { records: 0, inputs: 0, preStates: 0, previews: 0, resultPreviews: 0, results: 0 }] = await tx
-          .select({
-            records: count(),
-            inputs: count(schema.operationRecords.input),
-            preStates: count(schema.operationRecords.preState),
-            previews: count(schema.operationRecords.preview),
-            resultPreviews: count(schema.operationRecords.resultPreview),
-            results: count(schema.operationRecords.result),
-          })
-          .from(schema.operationRecords)
-          .where(purgeableOperations);
-        const [audit = { payloads: 0 }] = await tx.select({ payloads: count() }).from(schema.auditEvents).where(purgeableAuditPayloads);
-        if (operations.records > 0) {
-          await tx
-            .update(schema.operationRecords)
-            .set({ input: null, preState: null, preview: null, resultPreview: null, result: null, preStatePurgedAt: input.purgedAt })
-            .where(purgeableOperations);
-        }
-        if (audit.payloads > 0) {
-          await tx.update(schema.auditEvents).set({ payload: null }).where(purgeableAuditPayloads);
-        }
-        return { ...operations, auditPayloads: audit.payloads, ...(releasePayloads > 0 ? { releasePayloads } : {}) };
+        const ops = schema.operationRecords;
+        const nulled = (column: AnyPgColumn) => sql`${sql.identifier(column.name)} = null`;
+        const operationsResult = await tx.execute(sql`
+          with target as (
+            select ${ops.id} as id,
+              ${ops.input} is not null as had_input,
+              ${ops.preState} is not null as had_pre_state,
+              ${ops.preview} is not null as had_preview,
+              ${ops.resultPreview} is not null as had_result_preview,
+              ${ops.result} is not null as had_result
+            from ${ops}
+            where ${ops.finishedAt} is not null
+              and ${ops.finishedAt} < ${input.purgeBeforeIso}
+              and (${ops.input} is not null or ${ops.preState} is not null or ${ops.preview} is not null or ${ops.resultPreview} is not null or ${ops.result} is not null)
+            for update
+          ), purged as (
+            update ${ops}
+            set ${sql.join([ops.input, ops.preState, ops.preview, ops.resultPreview, ops.result].map(nulled), sql`, `)},
+              ${sql.identifier(ops.preStatePurgedAt.name)} = ${input.purgedAt}
+            from target
+            where ${ops.id} = target.id
+            returning target.*
+          )
+          select count(*)::int as records,
+            (count(*) filter (where had_input))::int as inputs,
+            (count(*) filter (where had_pre_state))::int as "preStates",
+            (count(*) filter (where had_preview))::int as previews,
+            (count(*) filter (where had_result_preview))::int as "resultPreviews",
+            (count(*) filter (where had_result))::int as results
+          from purged`);
+        const audit = schema.auditEvents;
+        const auditResult = await tx.execute(sql`
+          with purged as (
+            update ${audit}
+            set ${sql.identifier(audit.payload.name)} = null
+            where ${audit.at} < ${input.purgeBeforeIso}
+              and ${audit.callKind} is not null
+              and ${audit.payload} is not null
+            returning 1
+          )
+          select count(*)::int as payloads from purged`);
+        const operations = purgedOperationCounts.parse(operationsResult).rows[0];
+        const [{ payloads }] = purgedAuditCounts.parse(auditResult).rows;
+        return { ...operations, auditPayloads: payloads, ...(releasePayloads > 0 ? { releasePayloads } : {}) };
       }),
   },
   };

@@ -2428,6 +2428,7 @@ export const repositorySuite = (driver: string, openDb: OpenLedgerDb): void => {
         expect(seqs(await db.repositories.auditEvents.list({ callsForSecretId: secretId }))).toEqual([2, 6]);
         expect(seqs(await db.repositories.auditEvents.list({ callsForSecretId: secretId, afterSeq: 2 }))).toEqual([6]);
         expect(seqs(await db.repositories.auditEvents.list({ action: 'backup.created', throughSeq: 6 }))).toEqual([1, 3]);
+        expect(seqs(await db.repositories.auditEvents.list({ action: 'backup.created', throughSeq: 6, newestFirst: true, limit: 1 }))).toEqual([3]);
         expect(seqs(await db.repositories.auditEvents.list({ afterSeq: 1, limit: 2 }))).toEqual([2, 3]);
         const stripped = await db.repositories.auditEvents.list({ callsForSecretId: secretId, omitPayloads: true });
         expect(stripped.map((event) => event.payload)).toEqual([null, null]);
