@@ -463,7 +463,7 @@ interface ApprovalRepository {
   findByOperationRecordId: (operationRecordId: string) => Promise<Approval | null>;
 }
 
-export interface AuditEventListQuery {
+interface AuditEventListQuery {
   afterSeq?: number;
   since?: string;
   callsForSecretId?: string;
