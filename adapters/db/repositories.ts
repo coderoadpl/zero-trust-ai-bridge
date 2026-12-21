@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { PgliteDatabase } from 'drizzle-orm/pglite';
 import { z } from 'zod';
@@ -1077,12 +1077,15 @@ export const createLedgerRepositories = (
       return row === null ? null : auditEventFromRow(encryptor, row);
     },
     list: async (query = {}) => {
+      const columns = getTableColumns(schema.auditEvents);
       const filtered = db
-        .select()
+        .select(query.omitPayloads === true ? { ...columns, payload: sql<null>`null` } : columns)
         .from(schema.auditEvents)
         .where(
           and(
             query.afterSeq === undefined ? undefined : gt(schema.auditEvents.seq, query.afterSeq),
+            query.throughSeq === undefined ? undefined : lte(schema.auditEvents.seq, query.throughSeq),
+            query.action === undefined ? undefined : eq(schema.auditEvents.action, query.action),
             query.since === undefined ? undefined : gte(schema.auditEvents.at, iso(query.since)),
             query.callsForSecretId === undefined
               ? undefined

@@ -41,7 +41,7 @@ const deps = (rows: readonly AuditEventPlaintext[], options: { restoreDrill?: Re
   auditEvents: {
     append: () => Promise.reject(new Error('unused')),
     findById: () => Promise.resolve(null),
-    findBySeq: () => Promise.resolve(null),
+    findBySeq: (seq) => Promise.resolve(rows.find((row) => row.seq === seq) ?? null),
     list: () => Promise.resolve(rows),
     verifyChain: () => Promise.resolve(options.broken ? err(internal('Broken audit chain'))
       : ok({ seq: rows.at(-1)?.seq ?? 0, hash: rows.at(-1)?.hash ?? '' })),

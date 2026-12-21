@@ -2,6 +2,7 @@ import type { BackupCreateOutput, BackupListOutput, BrokerCallInput, BrokerHealt
 import type {
   Actor,
   Approval,
+  AuditAction,
   AuditEvent,
   Credential,
   CredentialRateLimit,
@@ -467,7 +468,10 @@ interface AuditEventListQuery {
   afterSeq?: number;
   since?: string;
   callsForSecretId?: string;
+  action?: AuditAction;
+  throughSeq?: number;
   limit?: number;
+  omitPayloads?: boolean;
 }
 
 interface AuditEventRepository {

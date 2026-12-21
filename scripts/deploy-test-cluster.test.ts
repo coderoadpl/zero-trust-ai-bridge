@@ -173,6 +173,7 @@ describe('server memory bound on test-1', () => {
     const container = z.object({
       name: z.string(),
       command: z.array(z.string()).optional(),
+      startupProbe: z.object({ periodSeconds: z.number(), failureThreshold: z.number() }).optional(),
       resources: z.object({ requests: z.object({ memory: z.string() }), limits: z.object({ memory: z.string() }) }),
     });
     const deployment = z.object({
@@ -192,6 +193,7 @@ describe('server memory bound on test-1', () => {
     expect(limit).toBeLessThanOrEqual(768);
     expect(mebibytes(server?.resources.requests.memory ?? '0Mi')).toBeLessThanOrEqual(limit);
     expect(Number(heapFlag?.split('=')[1])).toBeLessThanOrEqual(limit / 2);
+    expect((server?.startupProbe?.periodSeconds ?? 0) * (server?.startupProbe?.failureThreshold ?? 0)).toBeGreaterThanOrEqual(300);
   });
 });
 
