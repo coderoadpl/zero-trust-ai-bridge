@@ -2401,6 +2401,45 @@ export const repositorySuite = (driver: string, openDb: OpenLedgerDb): void => {
       }
     }, 30_000);
 
+    it('filters, bounds and strips audit listings in SQL', async () => {
+      const db = await openDb(encryptor);
+      try {
+        await db.migrate();
+        const secretId = '00000000-0000-4000-8000-0000000a00c0';
+        const call = (id: string, at: string, subject: AuditAppendInput['subject']): AuditAppendInput => ({
+          id,
+          at,
+          actor: { kind: 'system' },
+          action: 'http.call',
+          subject,
+          callKind: 'execute',
+          payload: { body: id },
+        });
+        await db.repositories.auditEvents.append({ ...auditInput('00000000-0000-4000-8000-0000000a00c1', 'backup.created'), at: '2026-09-01T08:00:00.000Z' });
+        await db.repositories.auditEvents.append(call('00000000-0000-4000-8000-0000000a00c2', '2026-09-02T08:00:00.000Z', { secretId }));
+        await db.repositories.auditEvents.append({ ...auditInput('00000000-0000-4000-8000-0000000a00c3', 'backup.created'), at: '2026-09-03T08:00:00.000Z' });
+        await db.repositories.auditEvents.append(call('00000000-0000-4000-8000-0000000a00c4', '2026-09-04T08:00:00.000Z', {}));
+        await db.repositories.auditEvents.append({ ...auditInput('00000000-0000-4000-8000-0000000a00c5', 'approval.granted'), subject: { secretId } });
+        await db.repositories.auditEvents.append(call('00000000-0000-4000-8000-0000000a00c6', '2026-09-06T08:00:00.000Z', { secretId }));
+        await db.repositories.auditEvents.append({ ...auditInput('00000000-0000-4000-8000-0000000a00c7', 'backup.created'), at: '2026-09-07T08:00:00.000Z' });
+        const seqs = (events: readonly { seq: number }[]) => events.map((event) => event.seq);
+
+        expect(seqs(await db.repositories.auditEvents.list({ since: '2026-09-04T00:00:00.000Z' }))).toEqual([4, 5, 6, 7]);
+        expect(seqs(await db.repositories.auditEvents.list({ callsForSecretId: secretId }))).toEqual([2, 6]);
+        expect(seqs(await db.repositories.auditEvents.list({ callsForSecretId: secretId, afterSeq: 2 }))).toEqual([6]);
+        expect(seqs(await db.repositories.auditEvents.list({ action: 'backup.created', throughSeq: 6 }))).toEqual([1, 3]);
+        expect(seqs(await db.repositories.auditEvents.list({ action: 'backup.created', throughSeq: 6, newestFirst: true, limit: 1 }))).toEqual([3]);
+        expect(seqs(await db.repositories.auditEvents.list({ afterSeq: 1, limit: 2 }))).toEqual([2, 3]);
+        const stripped = await db.repositories.auditEvents.list({ callsForSecretId: secretId, omitPayloads: true });
+        expect(stripped.map((event) => event.payload)).toEqual([null, null]);
+        const full = await db.repositories.auditEvents.list({ callsForSecretId: secretId });
+        expect(full.map((event) => event.payload)).toEqual([{ body: '00000000-0000-4000-8000-0000000a00c2' }, { body: '00000000-0000-4000-8000-0000000a00c6' }]);
+        expect(stripped.map((event) => event.hash)).toEqual(full.map((event) => event.hash));
+      } finally {
+        await db.close();
+      }
+    }, 30_000);
+
     it('pins the audit row hash to its covered cleartext columns', async () => {
       const db = await openDb(encryptor);
       try {

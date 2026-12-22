@@ -42,9 +42,17 @@ export const verifyCheckpoint = async (deps: DrillDeps, ctx: UseCaseContext, che
   if (!head.ok) return head;
   const mismatch = () => err(conflict('Restored audit chain does not match the checkpoint'));
   if (checkpoint.anchor.seq > head.value.seq) return mismatch();
-  const rows = await deps.auditEvents.list();
-  const row = rows.find((event) => event.seq === checkpoint.anchor.seq);
-  const backup = rows.findLast((event) => event.seq <= checkpoint.anchor.seq && event.action === 'backup.created');
+  const row = await deps.auditEvents.findBySeq(checkpoint.anchor.seq);
+  const backups = await deps.auditEvents.list({
+    action: 'backup.created',
+    throughSeq: checkpoint.anchor.seq,
+    newestFirst: true,
+    limit: 1,
+    omitPayloads: true,
+  });
+  const [backup] = backups
+    .filter((event) => event.seq <= checkpoint.anchor.seq && event.action === 'backup.created')
+    .toSorted((left, right) => right.seq - left.seq);
   const recorded = backup !== undefined && Date.parse(backup.at) === Date.parse(checkpoint.createdAt);
   if (port.value.masterKeyKid() !== checkpoint.masterKeyKid) return keyMismatch();
   return row?.hash === checkpoint.anchor.hash && recorded ? head : mismatch();

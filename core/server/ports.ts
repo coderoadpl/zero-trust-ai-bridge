@@ -2,6 +2,7 @@ import type { BackupCreateOutput, BackupListOutput, BrokerCallInput, BrokerHealt
 import type {
   Actor,
   Approval,
+  AuditAction,
   AuditEvent,
   Credential,
   CredentialRateLimit,
@@ -463,11 +464,22 @@ interface ApprovalRepository {
   findByOperationRecordId: (operationRecordId: string) => Promise<Approval | null>;
 }
 
+interface AuditEventListQuery {
+  afterSeq?: number;
+  since?: string;
+  callsForSecretId?: string;
+  action?: AuditAction;
+  throughSeq?: number;
+  limit?: number;
+  newestFirst?: boolean;
+  omitPayloads?: boolean;
+}
+
 interface AuditEventRepository {
   append: (event: AuditAppendInput) => Promise<AuditEventPlaintext>;
   findById: (id: string) => Promise<AuditEventPlaintext | null>;
   findBySeq: (seq: number) => Promise<AuditEventPlaintext | null>;
-  list: () => Promise<readonly AuditEventPlaintext[]>;
+  list: (query?: AuditEventListQuery) => Promise<readonly AuditEventPlaintext[]>;
   verifyChain: () => Promise<Result<AuditVerifyHead, AppError>>;
 }
 

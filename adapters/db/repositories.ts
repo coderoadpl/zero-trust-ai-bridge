@@ -1,7 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { PgliteDatabase } from 'drizzle-orm/pglite';
 import { z } from 'zod';
 
@@ -41,10 +42,12 @@ import {
   accessTokenContext,
   auditPayloadContext,
   emptyKeyRotationCounts,
+  encryptedBlobKeyIds,
   operationContext,
   refreshTokenContext,
   rewriteEncryptedBlobsWithin,
 } from './encrypted-columns.js';
+import { keysetBatches } from './keyset.js';
 import * as schema from './schema.js';
 import { createReleaseRepository, purgeSettledReleasePayloadsWithin } from './release-repository.js';
 import { createSecretRepository } from './secret-repository.js';
@@ -64,6 +67,7 @@ const decryptedString = (encryptor: EncryptorPort, value: EncryptedBlob, context
   z.string().parse(encryptor.decryptJson(value, context));
 
 const iso = (value: string): string => new Date(value).toISOString();
+
 
 const nullableIso = (value: string | null): string | null => (value === null ? null : iso(value));
 
@@ -111,16 +115,6 @@ const computePayloadHash = (hasher: HasherPort, payload: JsonValue): string =>
 
 const computeAuditHash = (hasher: HasherPort, event: Omit<AuditEventPlaintext, 'payload' | 'hash'>): string =>
   hasher.sha256Hex(`${event.prevHash}${canonicalize(auditHashInput(event))}`);
-
-const addCount = (counts: KeyRotationCounts, key: Exclude<keyof KeyRotationCounts, 'total'>, present: boolean): void => {
-  if (!present) return;
-  counts[key] += 1;
-  counts.total += 1;
-};
-
-const addKid = (kids: Set<string>, blob: EncryptedBlob | null): void => {
-  if (blob !== null) kids.add(blob.kid);
-};
 
 const connectionFromRow = (
   encryptor: EncryptorPort,
@@ -224,6 +218,14 @@ const approvalFromRow = (row: typeof schema.approvals.$inferSelect) =>
     consumedAt: nullableIso(row.consumedAt),
     decidedAt: iso(row.decidedAt),
   });
+
+const purgeCount = z.number().int().nonnegative();
+const purgedOperationCounts = z.object({
+  rows: z.tuple([
+    z.object({ records: purgeCount, inputs: purgeCount, preStates: purgeCount, previews: purgeCount, resultPreviews: purgeCount, results: purgeCount }),
+  ]),
+});
+const purgedAuditCounts = z.object({ rows: z.tuple([z.object({ payloads: purgeCount })]) });
 
 const auditEventFromRow = (
   encryptor: EncryptorPort,
@@ -351,55 +353,22 @@ export const createLedgerRepositories = (
   };
 
   const countEncryptedBlobsWithin = async (tx: LedgerDb): Promise<KeyRotationCounts> => {
-    const counts = emptyKeyRotationCounts();
-    const connections = await tx.select().from(schema.googleConnections);
-    for (const row of connections) {
-      addCount(counts, 'googleConnectionRefreshTokens', true);
-      addCount(counts, 'googleConnectionAccessTokens', row.accessTokenCipher !== null);
-    }
-    const operations = await tx.select().from(schema.operationRecords);
-    for (const row of operations) {
-      addCount(counts, 'operationInputs', row.input !== null);
-      addCount(counts, 'operationPreStates', row.preState !== null);
-      addCount(counts, 'operationPreviews', row.preview !== null);
-      addCount(counts, 'operationResultPreviews', row.resultPreview !== null);
-      addCount(counts, 'operationResults', row.result !== null);
-    }
-    const audit = await tx.select().from(schema.auditEvents);
-    for (const row of audit) {
-      addCount(counts, 'auditPayloads', row.payload !== null);
-    }
-    const secretVersions = await tx.select().from(schema.secretVersions);
-    for (const row of secretVersions) {
-      addCount(counts, 'secretValues', row.valueCipher !== null);
-    }
-    return counts;
-  };
-
-  const encryptedBlobKeyIdsWithin = async (tx: LedgerDb): Promise<readonly string[]> => {
-    const kids = new Set<string>();
-    const connections = await tx.select().from(schema.googleConnections);
-    for (const row of connections) {
-      addKid(kids, row.refreshTokenCipher);
-      addKid(kids, row.accessTokenCipher);
-    }
-    const operations = await tx.select().from(schema.operationRecords);
-    for (const row of operations) {
-      addKid(kids, row.input);
-      addKid(kids, row.preState);
-      addKid(kids, row.preview);
-      addKid(kids, row.resultPreview);
-      addKid(kids, row.result);
-    }
-    const audit = await tx.select().from(schema.auditEvents);
-    for (const row of audit) {
-      addKid(kids, row.payload);
-    }
-    const secretVersions = await tx.select().from(schema.secretVersions);
-    for (const row of secretVersions) {
-      addKid(kids, row.valueCipher);
-    }
-    return [...kids].sort();
+    const [connections] = await tx
+      .select({ googleConnectionRefreshTokens: count(), googleConnectionAccessTokens: count(schema.googleConnections.accessTokenCipher) })
+      .from(schema.googleConnections);
+    const [operations] = await tx
+      .select({
+        operationInputs: count(schema.operationRecords.input),
+        operationPreStates: count(schema.operationRecords.preState),
+        operationPreviews: count(schema.operationRecords.preview),
+        operationResultPreviews: count(schema.operationRecords.resultPreview),
+        operationResults: count(schema.operationRecords.result),
+      })
+      .from(schema.operationRecords);
+    const [audit] = await tx.select({ auditPayloads: count(schema.auditEvents.payload) }).from(schema.auditEvents);
+    const [secretVersions] = await tx.select({ secretValues: count(schema.secretVersions.valueCipher) }).from(schema.secretVersions);
+    const perColumn = { ...emptyKeyRotationCounts(), ...connections, ...operations, ...audit, ...secretVersions, total: 0 };
+    return { ...perColumn, total: Object.values(perColumn).reduce((sum, value) => sum + value, 0) };
   };
 
   const rotateEncryptedBlobsWithin = (tx: LedgerDb, target: EncryptorPort): Promise<KeyRotationCounts> =>
@@ -1116,36 +1085,63 @@ export const createLedgerRepositories = (
       const row = optionalRow(rows);
       return row === null ? null : auditEventFromRow(encryptor, row);
     },
-    list: async () => {
-      const rows = await db.select().from(schema.auditEvents).orderBy(asc(schema.auditEvents.seq));
+    list: async (query = {}) => {
+      const columns = getTableColumns(schema.auditEvents);
+      const filtered = db
+        .select(query.omitPayloads === true ? { ...columns, payload: sql<null>`null` } : columns)
+        .from(schema.auditEvents)
+        .where(
+          and(
+            query.afterSeq === undefined ? undefined : gt(schema.auditEvents.seq, query.afterSeq),
+            query.throughSeq === undefined ? undefined : lte(schema.auditEvents.seq, query.throughSeq),
+            query.action === undefined ? undefined : eq(schema.auditEvents.action, query.action),
+            query.since === undefined ? undefined : gte(schema.auditEvents.at, iso(query.since)),
+            query.callsForSecretId === undefined
+              ? undefined
+              : and(isNotNull(schema.auditEvents.callKind), sql`${schema.auditEvents.subject}->>'secretId' = ${query.callsForSecretId}`),
+          ),
+        )
+        .orderBy(query.newestFirst === true ? desc(schema.auditEvents.seq) : asc(schema.auditEvents.seq));
+      const rows = query.limit === undefined ? await filtered : await filtered.limit(query.limit);
       return rows.map((row) => auditEventFromRow(encryptor, row));
     },
     verifyChain: async () => {
-      const rows = await db.select().from(schema.auditEvents).orderBy(asc(schema.auditEvents.seq));
+      const batches = keysetBatches(
+        (after: number | undefined, limit) =>
+          db
+            .select()
+            .from(schema.auditEvents)
+            .where(after === undefined ? undefined : gt(schema.auditEvents.seq, after))
+            .orderBy(asc(schema.auditEvents.seq))
+            .limit(limit),
+        (row) => row.seq,
+      );
       let previousHash = genesisHash;
       let head = { seq: 0, hash: genesisHash };
-      for (const row of rows) {
-        const encrypted = AuditEventSchema.parse({ ...row, at: iso(row.at) });
-        if (encrypted.prevHash !== previousHash) {
-          return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'prev_hash_mismatch' }));
-        }
-        const expectedHash = computeAuditHash(hasher, encrypted);
-        if (encrypted.hash !== expectedHash) {
-          return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'hash_mismatch' }));
-        }
-        if (encrypted.payload !== null) {
-          try {
-            const payload = encryptor.decryptJson(encrypted.payload, auditPayloadContext(encrypted.id));
-            const expectedPayloadHash = computePayloadHash(hasher, payload);
-            if (encrypted.payloadHash !== expectedPayloadHash) {
-              return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'payload_hash_mismatch' }));
-            }
-          } catch {
-            return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'payload_decrypt_failed' }));
+      for await (const rows of batches) {
+        for (const row of rows) {
+          const encrypted = AuditEventSchema.parse({ ...row, at: iso(row.at) });
+          if (encrypted.prevHash !== previousHash) {
+            return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'prev_hash_mismatch' }));
           }
+          const expectedHash = computeAuditHash(hasher, encrypted);
+          if (encrypted.hash !== expectedHash) {
+            return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'hash_mismatch' }));
+          }
+          if (encrypted.payload !== null) {
+            try {
+              const payload = encryptor.decryptJson(encrypted.payload, auditPayloadContext(encrypted.id));
+              const expectedPayloadHash = computePayloadHash(hasher, payload);
+              if (encrypted.payloadHash !== expectedPayloadHash) {
+                return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'payload_hash_mismatch' }));
+              }
+            } catch {
+              return err(appError('internal', 'Audit chain broken', { seq: encrypted.seq, reason: 'payload_decrypt_failed' }));
+            }
+          }
+          previousHash = encrypted.hash;
+          head = { seq: encrypted.seq, hash: encrypted.hash };
         }
-        previousHash = encrypted.hash;
-        head = { seq: encrypted.seq, hash: encrypted.hash };
       }
       return ok(head);
     },
@@ -1312,55 +1308,55 @@ export const createLedgerRepositories = (
   releases: createReleaseRepository(db, appendAuditWithin, encryptor, events),
   maintenance: {
     countEncryptedBlobs: async () => countEncryptedBlobsWithin(db),
-    encryptedBlobKeyIds: async () => encryptedBlobKeyIdsWithin(db),
+    encryptedBlobKeyIds: async () => encryptedBlobKeyIds(db),
     rotateEncryptedBlobs: async (target) => db.transaction(async (tx) => rotateEncryptedBlobsWithin(tx, target)),
     sweepRetention: async (input) =>
       db.transaction(async (tx) => {
         const releasePayloads = await purgeSettledReleasePayloadsWithin(tx, input.purgeBeforeIso);
-        const rows = await tx
-          .select()
-          .from(schema.operationRecords)
-          .where(
-            and(
-              sql`${schema.operationRecords.finishedAt} is not null`,
-              sql`${schema.operationRecords.finishedAt} < ${input.purgeBeforeIso}`,
-              sql`(${schema.operationRecords.input} is not null or ${schema.operationRecords.preState} is not null or ${schema.operationRecords.preview} is not null or ${schema.operationRecords.resultPreview} is not null or ${schema.operationRecords.result} is not null)`,
-            ),
-          );
-        const auditRows = await tx
-          .select()
-          .from(schema.auditEvents)
-          .where(
-            and(
-              sql`${schema.auditEvents.at} < ${input.purgeBeforeIso}`,
-              sql`${schema.auditEvents.callKind} is not null`,
-              sql`${schema.auditEvents.payload} is not null`,
-            ),
-          );
-        const counts = rows.reduce(
-          (total, row) => ({
-            records: total.records + 1,
-            inputs: total.inputs + (row.input === null ? 0 : 1),
-            preStates: total.preStates + (row.preState === null ? 0 : 1),
-            previews: total.previews + (row.preview === null ? 0 : 1),
-            resultPreviews: total.resultPreviews + (row.resultPreview === null ? 0 : 1),
-            results: total.results + (row.result === null ? 0 : 1),
-          }),
-          { records: 0, inputs: 0, preStates: 0, previews: 0, resultPreviews: 0, results: 0 },
-        );
-        if (rows.length > 0) {
-          await tx
-            .update(schema.operationRecords)
-            .set({ input: null, preState: null, preview: null, resultPreview: null, result: null, preStatePurgedAt: input.purgedAt })
-            .where(inArray(schema.operationRecords.id, rows.map((row) => row.id)));
-        }
-        if (auditRows.length > 0) {
-          await tx
-            .update(schema.auditEvents)
-            .set({ payload: null })
-            .where(inArray(schema.auditEvents.id, auditRows.map((row) => row.id)));
-        }
-        return { ...counts, auditPayloads: auditRows.length, ...(releasePayloads > 0 ? { releasePayloads } : {}) };
+        const ops = schema.operationRecords;
+        const nulled = (column: AnyPgColumn) => sql`${sql.identifier(column.name)} = null`;
+        const operationsResult = await tx.execute(sql`
+          with target as (
+            select ${ops.id} as id,
+              ${ops.input} is not null as had_input,
+              ${ops.preState} is not null as had_pre_state,
+              ${ops.preview} is not null as had_preview,
+              ${ops.resultPreview} is not null as had_result_preview,
+              ${ops.result} is not null as had_result
+            from ${ops}
+            where ${ops.finishedAt} is not null
+              and ${ops.finishedAt} < ${input.purgeBeforeIso}
+              and (${ops.input} is not null or ${ops.preState} is not null or ${ops.preview} is not null or ${ops.resultPreview} is not null or ${ops.result} is not null)
+            for update
+          ), purged as (
+            update ${ops}
+            set ${sql.join([ops.input, ops.preState, ops.preview, ops.resultPreview, ops.result].map(nulled), sql`, `)},
+              ${sql.identifier(ops.preStatePurgedAt.name)} = ${input.purgedAt}
+            from target
+            where ${ops.id} = target.id
+            returning target.*
+          )
+          select count(*)::int as records,
+            (count(*) filter (where had_input))::int as inputs,
+            (count(*) filter (where had_pre_state))::int as "preStates",
+            (count(*) filter (where had_preview))::int as previews,
+            (count(*) filter (where had_result_preview))::int as "resultPreviews",
+            (count(*) filter (where had_result))::int as results
+          from purged`);
+        const audit = schema.auditEvents;
+        const auditResult = await tx.execute(sql`
+          with purged as (
+            update ${audit}
+            set ${sql.identifier(audit.payload.name)} = null
+            where ${audit.at} < ${input.purgeBeforeIso}
+              and ${audit.callKind} is not null
+              and ${audit.payload} is not null
+            returning 1
+          )
+          select count(*)::int as payloads from purged`);
+        const operations = purgedOperationCounts.parse(operationsResult).rows[0];
+        const [{ payloads }] = purgedAuditCounts.parse(auditResult).rows;
+        return { ...operations, auditPayloads: payloads, ...(releasePayloads > 0 ? { releasePayloads } : {}) };
       }),
   },
   };
