@@ -30,7 +30,7 @@ import * as scopedRead from '#adapters/http/v7-scoped-read.ts';
 import { v7Digest, v7PrivateKey, v7PublicKey, v7Sign } from '#adapters/crypto/v7-credentials.ts';
 import { EXIT_CODE_BY_ERROR_CODE } from '#core/contract/http-status.ts';
 import { createV7MailboxClient } from '#core/client/v7-mailbox.ts';
-import { v7AgentReceiptHistoryLimit, v7ApprovalChallengeSchema, v7ApprovalDecisionSchema, v7ApprovalReceiptSchema, v7EffectDeadline, v7IntentMs, v7OpaqueApprovalSchema, v7OwnerReviewPinSchema, v7ReceiptRecoveryDeadline, v7ReviewMs, type V7ApprovalReceipt } from '#core/contract/v7-approval.ts';
+import { v7AgentReceiptHistoryLimit, v7ApprovalChallengeSchema, v7ApprovalDecisionSchema, v7ApprovalReceiptSchema, v7DeviceTimeoutMs, v7EffectDeadline, v7IntentMs, v7OpaqueApprovalSchema, v7OwnerReviewPinSchema, v7ReceiptRecoveryDeadline, v7ReviewMs, type V7ApprovalReceipt } from '#core/contract/v7-approval.ts';
 import { v7CompiledRead, v7ExecutorArgsSchema, v7OwnerFixtureSchema } from '#core/contract/v7-enrollment.ts';
 import { v7MailboxLimits, v7MailboxRequestTimeoutMs, v7MailRecordSchema, v7ReceiptDispatchSchema, type V7Inbox, type V7MailRecord } from '#core/contract/v7-mailbox.ts';
 import { v7HeaderBytes, v7TrialStaticHeader } from '#core/contract/v7-record.ts';
@@ -142,9 +142,12 @@ const mailboxAuth = () => {
   return { token: token.toString('base64url'), hash: createHash('sha256').update(token).digest('base64url') };
 };
 
+const stoppedClockDeviceTool = (...args: string[]) => runV7Process(process.execPath,
+  ['--import', 'data:text/javascript,const at=Date.now();Date.now=()=>at', join(repoRoot, 'apps/executor/src/main.ts'), ...args], { timeout: v7DeviceTimeoutMs });
+
 const fixture = async (directory: string, timedMailbox: boolean) => {
-  const { owner, executor, agent, id, archive, sentinel, configuration } = await makeV7Fixture(directory);
-  const pin = await v7DeviceTool('pin-static', executor, archive, id);
+  const { owner, executor, agent, id, archive, sentinel, configuration } = await makeV7Fixture(directory, { ownerTool, v7DeviceTool: stoppedClockDeviceTool });
+  const pin = await stoppedClockDeviceTool('pin-static', executor, archive, id);
   for (const text of [pin.stdout, pin.stderr]) assertV7CredentialAbsent(text, sentinel);
   const authority = await createV7FixtureAuthority(join(directory, 'journal-ca'));
   const leaf = await authority.leaf('intended');
@@ -559,15 +562,14 @@ describe('v7 approval journal through an opaque mailbox', () => {
     expect((await f.review('review-open', f.owner, first.record.id, request)).code).toBe(0);
     value(await f.mailbox('owner').send('review-opens', v7MailRecordSchema.parse(await read(request))));
     const mailbox = f.mailbox('executor');
-    expect(value(await pollPass(f))).toBe(1);
+    expect(value(await pollAt(f, f.start))).toBe(1);
     expect(value(await mailbox.poll('intents')).record).toEqual(second);
     const challenge = join(f.directory, 'poll-challenge');
     const challengeRecord = value(await f.mailbox('owner').poll('challenges')).record;
     expect(challengeRecord).not.toBeNull();
     await save(challenge, challengeRecord);
-    f.setTime(Date.now() - f.start);
     await f.decision(challenge);
-    expect(value(await pollPass(f))).toBe(1);
+    expect(value(await pollAt(f, f.start))).toBe(1);
     expect(value(await mailbox.poll('intents')).record).toEqual(second);
     expect(value(await f.mailbox('agent').poll('receipts')).record).toMatchObject({ kind: 'receipt' });
   }), 25_000);
@@ -752,16 +754,16 @@ describe('v7 approval journal through an opaque mailbox', () => {
     const backup = join(f.executor, 'original-head.json');
     await rename(head, backup);
     const requests: string[] = [];
-    expect(await pollPass(f, undefined, {}, [], requests)).toMatchObject({ error: { code: 'approval_invalid', details: 're-enroll' } });
+    expect(await pollPass(f, () => f.start, {}, [], requests)).toMatchObject({ error: { code: 'approval_invalid', details: 're-enroll' } });
     expect(requests).toEqual([]);
     expect(value(await mailbox.poll('intents')).record).toEqual(intent);
     await rename(backup, head);
-    expect(value(await pollPass(f))).toBe(1);
+    expect(value(await pollAt(f, f.start))).toBe(1);
     expect(await readHead(f.executor)).toMatchObject({ approvalJournal: { intent } });
     expect(value(await mailbox.poll('intents')).record).toBeNull();
     const invalid = { ...intent, id: v7Nonce(), payload: 'AA' };
     value(await agent.send('intents', invalid));
-    expect(value(await pollPass(f))).toBe(1);
+    expect(value(await pollAt(f, f.start))).toBe(1);
     expect(value(await agent.send('intents', invalid)).status).toBe('acked');
   }), 25_000);
 
@@ -1966,7 +1968,7 @@ describe('v7 approval journal through an opaque mailbox', () => {
       expect(await readAgent(f.agent)).toMatchObject({ phase: 'agent-export', target: { export: { mail: next } } });
       expect(await readFile(moved)).toEqual(published);
     } else {
-      expect((await v7DeviceTool('intent', f.agent, input, path)).stdout.trim()).toBe(`intent=${next.id}`);
+      expect((await stoppedClockDeviceTool('intent', f.agent, input, path)).stdout.trim()).toBe(`intent=${next.id}`);
       expect(await readFile(path)).toEqual(published);
       expect(await readAgent(f.agent)).toMatchObject({ phase: 'agent', active: { mail: { id: next.id } } });
     }
