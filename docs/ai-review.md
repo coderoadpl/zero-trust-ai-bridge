@@ -8,6 +8,8 @@ The generated workflows complement, but never replace, `pnpm run check`, `pnpm r
 
 Every planning, part and aggregate AI job depends on successful deterministic scanning. Complete input is partitioned into at most eight bounded parts; every part must pass. Seven subscription OAuth slots are tried on infrastructure failure, using Sonnet 5.5 at high effort. A valid block ends the ladder. A push already covered by an open same-repository PR does not duplicate model evaluation. Fork AI evaluation fails with a fixed import-to-repository message.
 
+The push scan on `main` reads the final squash commit message, including lines GitHub adds to it, which no PR check has seen. Before confirming a squash merge, keep only the title and the description in the message box and remove any trailer lines.
+
 ## Main-branch code review
 
 `ai-review.yml` runs for PRs targeting `main`. Its diagnostic `workflow_dispatch` defaults to `dry_run: true`; dry runs prepare and validate evidence without model invocation and are not merge verdicts.
