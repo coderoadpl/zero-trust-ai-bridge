@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { CONNECT_REDIRECT_PORT_RANGE } from '#core/contract/index.js';
 
@@ -309,6 +309,90 @@ describe('revokeRefreshToken', () => {
 
     expect(failed).toMatchObject({ ok: false, error: { code: 'provider_error', details: { status: 400 } } });
     expect(JSON.stringify(failed)).not.toContain('dead-refresh-token');
+  });
+});
+
+describe('stalled Google endpoints', () => {
+  const credentials = [clientSecret, 'auth-code', 'code-verifier-value', 'refresh-token-value', 'access-token-value'];
+  const testTimeoutMs = 5000;
+  let stalledServer: Server;
+  let stalledOrigin: string;
+  let stalledPaths: string[];
+
+  beforeEach(async () => {
+    stalledPaths = [];
+    stalledServer = createServer((request) => {
+      stalledPaths.push(new URL(request.url ?? '/', 'http://127.0.0.1').pathname);
+      request.resume();
+    });
+    await new Promise<void>((resolve) => {
+      stalledServer.listen(0, '127.0.0.1', resolve);
+    });
+    const address = stalledServer.address();
+    const port = typeof address === 'object' && address !== null ? address.port : 0;
+    stalledOrigin = `http://127.0.0.1:${String(port)}`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => {
+      stalledServer.close(() => {
+        resolve();
+      });
+      stalledServer.closeAllConnections();
+    });
+  });
+
+  const stalledAdapter = (tokenOrigin = stalledOrigin) =>
+    createGoogleOAuthAdapter({
+      clientId,
+      clientSecret,
+      reservedPorts: [],
+      timeoutMs: 500,
+      endpoints: {
+        oauth2TokenUrl: `${tokenOrigin}/token`,
+        tokenInfoUrl: `${stalledOrigin}/tokeninfo`,
+        oauth2RevokeUrl: `${stalledOrigin}/revoke`,
+      },
+    });
+
+  const expectTimedOut = (failed: unknown, message: string, path: string) => {
+    expect(failed).toEqual({ ok: false, error: { code: 'provider_error', message } });
+    expect(stalledPaths).toEqual([path]);
+    for (const credential of credentials) expect(JSON.stringify(failed)).not.toContain(credential);
+  };
+
+  it('gives up on a token endpoint that never answers a refresh', { timeout: testTimeoutMs }, async () => {
+    const failed = await stalledAdapter().refreshAccessToken({ refreshToken: 'refresh-token-value' });
+
+    expectTimedOut(failed, 'Google refused to refresh the access token', '/token');
+  });
+
+  it('gives up on a token endpoint that never answers a code exchange', { timeout: testTimeoutMs }, async () => {
+    const failed = await stalledAdapter().exchangeCode({
+      code: 'auth-code',
+      codeVerifier: 'code-verifier-value',
+      redirectPort: 47_111,
+    });
+
+    expectTimedOut(failed, 'Google rejected the authorization code', '/token');
+  });
+
+  it('gives up on a token info endpoint that never answers', { timeout: testTimeoutMs }, async () => {
+    stub.tokenResponse = { status: 200, body: grantedResponse };
+
+    const failed = await stalledAdapter(origin).exchangeCode({
+      code: 'auth-code',
+      codeVerifier: 'code-verifier-value',
+      redirectPort: 47_111,
+    });
+
+    expectTimedOut(failed, 'Google rejected the authorization code', '/tokeninfo');
+  });
+
+  it('gives up on a revoke endpoint that never answers', { timeout: testTimeoutMs }, async () => {
+    const failed = await stalledAdapter().revokeRefreshToken({ refreshToken: 'refresh-token-value' });
+
+    expectTimedOut(failed, 'Google refused to revoke the refresh token', '/revoke');
   });
 });
 

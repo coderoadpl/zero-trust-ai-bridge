@@ -16,10 +16,13 @@ const IDENTITY_SCOPE = 'https://www.googleapis.com/auth/userinfo.email';
 
 const NOT_CONFIGURED = 'Google OAuth is not configured: set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET';
 
+const DEFAULT_TIMEOUT_MS = 30_000;
+
 export interface GoogleOAuthConfig {
   clientId: string;
   clientSecret: string;
   reservedPorts: readonly number[];
+  timeoutMs?: number;
   endpoints?: { oauth2AuthBaseUrl?: string; oauth2TokenUrl?: string; oauth2RevokeUrl?: string; tokenInfoUrl?: string };
 }
 
@@ -89,6 +92,7 @@ export const createGoogleOAuthAdapter = (config: GoogleOAuthConfig): GoogleAuthP
     new OAuth2Client({
       clientId: config.clientId,
       clientSecret: config.clientSecret,
+      transporterOptions: { timeout: config.timeoutMs ?? DEFAULT_TIMEOUT_MS },
       ...(redirectPort === null ? {} : { redirectUri: redirectUriFor(redirectPort) }),
       ...(config.endpoints === undefined ? {} : { endpoints: config.endpoints }),
     });
