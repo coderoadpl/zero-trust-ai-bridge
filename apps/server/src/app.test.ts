@@ -4477,6 +4477,31 @@ describe('shared global request limiter', () => {
     expect((await app.request('/api/health/live')).status).toBe(200);
   });
 
+  it.each([
+    ['token', ownerHeaders],
+    ['session', sessionHeaders],
+  ])('reports database down to an owner whose %s cannot be verified while the database is unavailable', async (_name, headers) => {
+    const unavailable = (): Promise<never> => Promise.reject(new Error('Database is unavailable'));
+    const app = buildApp(ownerReadyDeps({
+      ownerAuth: { ...ownerAuthRepository(), findActiveTokenById: unavailable, findSessionByHash: unavailable },
+      globalRateLimits: { consume: unavailable },
+      globalRequestsPerMinute: 1,
+      globalOwnerRequestsPerMinute: 5,
+      health: { pingDatabase: () => Promise.resolve(false) },
+    }));
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    const health = await app.request('/api/health', { headers });
+    const refused = await app.request('/api/health', { headers });
+    const ownerRoute = await app.request('/api/owner/health', { headers });
+
+    expect(health.status).toBe(200);
+    await expect(health.json()).resolves.toMatchObject({ ok: true, data: { database: 'down' } });
+    expect([refused.status, ownerRoute.status]).toEqual([429, 429]);
+    await expect(refused.json()).resolves.toMatchObject({ ok: false, error: { code: 'rate_limited', details: { bucket: 'global_requests_per_minute', limit: 1 } } });
+    stderr.mockRestore();
+  });
+
   it('fails closed with rate_limited when the counter write fails', async () => {
     await withLedgerDb(async (db) => {
       const app = buildApp({ ...deps, globalRateLimits: db.globalRateLimits });
