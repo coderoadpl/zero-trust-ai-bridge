@@ -472,6 +472,15 @@ const readTokenFile = async (path: string): Promise<Result<string, AppError>> =>
   }
 };
 
+const bearerTokenSchema = z.string().regex(/^[A-Za-z0-9._~+/-]+=*$/u);
+
+const rereadTokenFile = async (path: string): Promise<Result<string, AppError>> => {
+  const content = await readTokenFile(path);
+  if (!content.ok) return content;
+  const token = bearerTokenSchema.safeParse(content.value);
+  return token.success ? ok(token.data) : err(validation('Token file does not contain a valid bearer token'));
+};
+
 const tokenShaped = /\bztabo?_[A-Za-z0-9_-]+/gu;
 
 const unknownOptionPrefix = "error: unknown option '";
@@ -1268,7 +1277,7 @@ const buildProgram = (options: RunCliOptions): Command => {
       if (fileToken !== null && !fileToken.ok) return fileToken;
       const token = fileToken === null ? globalOptions.token : fileToken.value;
       const configEnv = tokenFile === undefined ? env : { ...env, ZTAB_TOKEN: undefined };
-      return ok(resolveCliConfig({ env: configEnv, server: serverOverride(), token }));
+      return ok({ ...resolveCliConfig({ env: configEnv, server: serverOverride(), token }), tokenFile });
     } catch (cause) {
       return err(validation('Invalid CLI configuration', cause instanceof z.ZodError ? cause.issues : undefined));
     }
@@ -3446,7 +3455,12 @@ const buildProgram = (options: RunCliOptions): Command => {
     .option('--allow-origin <origin>', 'allow one exact trusted browser origin for the local proxy')
     .action(async (raw: unknown) => {
       const json = globals().json;
-      await withClient(json, 'websocket', async (api) => {
+      await withClient(json, 'websocket', async (api, resolved) => {
+        const { tokenFile } = resolved;
+        const currentApi = tokenFile === undefined ? undefined : async (): Promise<Result<ApiClient, AppError>> => {
+          const token = await rereadTokenFile(tokenFile);
+          return token.ok ? ok(client(resolved, token.value)) : token;
+        };
         const controller = new AbortController();
         const stop = (): void => { controller.abort(); };
         process.once('SIGINT', stop);
@@ -3455,7 +3469,7 @@ const buildProgram = (options: RunCliOptions): Command => {
           process.off('SIGINT', stop);
           process.off('SIGTERM', stop);
         }, { once: true });
-        const result = await proxyWebsocket(api, raw, projectWait('agent'), wsNotice, controller.signal);
+        const result = await proxyWebsocket(api, raw, projectWait('agent'), wsNotice, controller.signal, currentApi);
         if (!result.ok) stop();
         emit(result, json, ({ url }) => url);
       });

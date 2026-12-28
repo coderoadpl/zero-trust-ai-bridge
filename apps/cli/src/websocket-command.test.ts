@@ -1,5 +1,8 @@
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import Ws, { WebSocketServer } from 'ws';
 import { z } from 'zod';
@@ -8,6 +11,7 @@ import { projectGetOutputSchema } from '#core/contract/index.js';
 import { createApiClient } from '#core/client/index.js';
 import { err, notFound, ok } from '#core/domain/index.js';
 
+import { runCli } from './cli.js';
 import { proxyWebsocket, sendWebsocket, websocketBridgeRefusal } from './websocket-command.js';
 import * as websocketTransport from './websocket-transport.js';
 import { linkSockets } from './websocket-transport.js';
@@ -335,4 +339,118 @@ describe('WebSocket command boundaries', () => {
     });
   });
 
+});
+
+const tokenA = 'ztab_fixture-token-a';
+const tokenB = 'ztab_fixture-token-b';
+const authRequired = '{"type":"auth_required","ha_version":"2026.12.0"}';
+
+interface RunningProxy {
+  tokenFile: string;
+  bearers: (string | undefined)[];
+  dial: () => Promise<{ local: Ws; closeCode: number | null }>;
+  notices: () => string[];
+}
+
+const withCliProxy = async (
+  source: (tokenFile: string) => { args?: string[]; env?: NodeJS.ProcessEnv },
+  run: (running: RunningProxy) => Promise<void>,
+): Promise<void> => {
+  const dir = await mkdtemp(join(tmpdir(), 'ztab-ws-token-'));
+  const tokenFile = join(dir, 'agent-token');
+  await writeFile(tokenFile, `${tokenA}\n`, { mode: 0o600 });
+  const bridge = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(bridge, 'listening');
+  const bearers: (string | undefined)[] = [];
+  bridge.on('connection', (ws, request) => {
+    bearers.push(request.headers.authorization);
+    ws.on('message', (data) => { ws.send(`echo:${z.instanceof(Buffer).parse(data).toString('utf8')}`); });
+    ws.send(authRequired);
+  });
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const stdout = vi.spyOn(process.stdout, 'write');
+  const stderr = vi.spyOn(process.stderr, 'write');
+  const before = process.listeners('SIGTERM');
+  const locals: Ws[] = [];
+  try {
+    const { args = [], env = {} } = source(tokenFile);
+    await runCli(['node', 'ztab', '--json', '--server', address(bridge), ...args, 'ws', 'proxy', '--secret', 'apis/ha'], {
+      env,
+      fetchImpl: () => Promise.resolve(Response.json({ ok: true, data: [secret] })),
+    });
+    const envelope = z.object({ data: z.object({ url: z.string() }) }).parse(JSON.parse(String(log.mock.calls[0]?.[0])));
+    const dial = () => vi.waitFor(() => new Promise<{ local: Ws; closeCode: number | null }>((resolve, reject) => {
+      const local = new Ws(envelope.data.url);
+      locals.push(local);
+      local.on('error', reject);
+      local.once('message', () => { resolve({ local, closeCode: null }); });
+      local.once('close', (closeCode) => { resolve({ local, closeCode }); });
+    }), { timeout: 4000 });
+    await run({ tokenFile, bearers, dial, notices: () => error.mock.calls.map((call) => String(call[0])) });
+    const printed = JSON.stringify([log, error, stdout, stderr].map((spy) => spy.mock.calls));
+    expect(printed).not.toContain('fixture-token');
+  } finally {
+    for (const listener of process.listeners('SIGTERM')) if (!before.includes(listener)) listener('SIGTERM');
+    for (const local of locals) local.terminate();
+    for (const ws of bridge.clients) ws.terminate();
+    await new Promise<void>((resolve) => { bridge.close(() => { resolve(); }); });
+    for (const spy of [log, error, stdout, stderr]) spy.mockRestore();
+    process.exitCode = undefined;
+    await rm(dir, { recursive: true, force: true });
+  }
+};
+
+const hangUp = async (local: Ws): Promise<void> => {
+  const closed = once(local, 'close');
+  local.close();
+  await closed;
+};
+
+describe('ws proxy token source', () => {
+  it.each([
+    ['--token-file', (tokenFile: string) => ({ args: ['--token-file', tokenFile] })],
+    ['ZTAB_TOKEN_FILE', (tokenFile: string) => ({ env: { ZTAB_TOKEN_FILE: tokenFile } })],
+  ])('uses the rotated token from %s for a new connection and keeps the open session', async (_name, source) => {
+    await withCliProxy(source, async ({ tokenFile, bearers, dial, notices }) => {
+      const first = await dial();
+      await writeFile(tokenFile, `${tokenB}\n`);
+      const reply = once(first.local, 'message');
+      first.local.send('still open');
+      expect((await reply)[0]).toEqual(Buffer.from('echo:still open'));
+      await hangUp(first.local);
+      expect((await dial()).closeCode).toBeNull();
+      expect(bearers).toEqual([`Bearer ${tokenA}`, `Bearer ${tokenB}`]);
+      expect(notices()).toEqual([]);
+    });
+  });
+
+  it.each([
+    ['missing', null, 'ztab: validation: Could not read token file'],
+    ['empty', '\n', 'ztab: validation: Token file does not contain a valid bearer token'],
+    ['malformed', `${tokenB}\n${tokenB}\n`, 'ztab: validation: Token file does not contain a valid bearer token'],
+  ])('refuses only the connection made while the token file is %s', async (_name, content, notice) => {
+    await withCliProxy((tokenFile) => ({ args: ['--token-file', tokenFile] }), async ({ tokenFile, bearers, dial, notices }) => {
+      await hangUp((await dial()).local);
+      await (content === null ? rm(tokenFile) : writeFile(tokenFile, content));
+      expect((await dial()).closeCode).toBe(1013);
+      expect(bearers).toEqual([`Bearer ${tokenA}`]);
+      expect(notices()).toEqual([notice]);
+      await writeFile(tokenFile, `${tokenB}\n`);
+      expect((await dial()).closeCode).toBeNull();
+      expect(bearers).toEqual([`Bearer ${tokenA}`, `Bearer ${tokenB}`]);
+    });
+  });
+
+  it.each([
+    ['--token', (tokenFile: string) => ({ args: ['--token', tokenA], env: { ZTAB_TOKEN_FILE: tokenFile } })],
+    ['ZTAB_TOKEN', () => ({ env: { ZTAB_TOKEN: tokenA } })],
+  ])('keeps the token given by %s when a token file changes', async (_name, source) => {
+    await withCliProxy(source, async ({ tokenFile, bearers, dial }) => {
+      await hangUp((await dial()).local);
+      await writeFile(tokenFile, `${tokenB}\n`);
+      expect((await dial()).closeCode).toBeNull();
+      expect(bearers).toEqual([`Bearer ${tokenA}`, `Bearer ${tokenA}`]);
+    });
+  });
 });

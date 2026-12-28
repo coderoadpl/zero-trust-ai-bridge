@@ -18,6 +18,7 @@ export type CliEnv = z.output<typeof cliEnvSchema>;
 export interface ResolvedCliConfig {
   server: string;
   token: string | null;
+  tokenFile?: string | undefined;
   ownerTokenFile: string | null;
   auditAnchorFile: string | null;
 }
