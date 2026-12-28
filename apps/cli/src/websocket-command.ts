@@ -17,7 +17,7 @@ import { ownerWaitLine } from './live-waits.js';
 import { connectBridge, frameJson, linkSockets, openLocalListener } from './websocket-transport.js';
 
 type Api = ReturnType<typeof createApiClient>;
-type CurrentApi = () => Promise<Result<Api, AppError>>;
+type CurrentApi = () => Promise<Result<{ api: Api; credential: string }, AppError>>;
 type WaitForProject = (api: Api, id: string, timeoutSeconds: number, signal?: AbortSignal) => Promise<Result<ProjectGetOutput, AppError>>;
 
 export const websocketBridgeRefusal = (server: string): AppError | null => {
@@ -69,14 +69,16 @@ const destination = async (api: Api, ref: string, filter: { origin?: string | un
 
 const createOpen = (
   initialApi: Api, target: WebsocketUpgradeInput, wait: WaitForProject, notice: (text: string) => void, seconds: number,
-  currentApi: CurrentApi = () => Promise.resolve(ok(initialApi)),
+  currentApi: CurrentApi = () => Promise.resolve(ok({ api: initialApi, credential: '' })),
 ) => {
   let api = initialApi;
+  let credential: string | undefined;
   let projectId: string | undefined;
   const attempt = async () => {
     const current = await currentApi();
     if (!current.ok) return current;
-    api = current.value;
+    if (current.value.credential !== credential) projectId = undefined;
+    ({ api, credential } = current.value);
     const result = await connectBridge(await api.websocketUpgrade({ ...target, projectId }));
     if (result.ok || result.error.code === 'approval_invalid' || result.error.code === 'not_found') projectId = undefined;
     return result;

@@ -348,6 +348,8 @@ const authRequired = '{"type":"auth_required","ha_version":"2026.12.0"}';
 interface RunningProxy {
   tokenFile: string;
   bearers: (string | undefined)[];
+  upgrades: [string | undefined, string | null][];
+  awaitOwnerFor: (token: string) => void;
   dial: () => Promise<{ local: Ws; closeCode: number | null }>;
   notices: () => string[];
 }
@@ -359,7 +361,19 @@ const withCliProxy = async (
   const dir = await mkdtemp(join(tmpdir(), 'ztab-ws-token-'));
   const tokenFile = join(dir, 'agent-token');
   await writeFile(tokenFile, `${tokenA}\n`, { mode: 0o600 });
-  const bridge = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  const upgrades: [string | undefined, string | null][] = [];
+  const awaitingOwner = new Set<string>();
+  const pending = JSON.stringify({ ok: false, error: { code: 'approval_required', message: 'not approved', details: { projectId, awaiting: 'owner' } } });
+  const bridge = new WebSocketServer({
+    port: 0,
+    host: '127.0.0.1',
+    verifyClient: ({ req }, done) => {
+      const bearer = req.headers.authorization;
+      upgrades.push([bearer, new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('projectId')]);
+      if (bearer !== undefined && awaitingOwner.has(bearer)) done(false, 409, pending, { 'Content-Type': 'application/json' });
+      else done(true);
+    },
+  });
   await once(bridge, 'listening');
   const bearers: (string | undefined)[] = [];
   bridge.on('connection', (ws, request) => {
@@ -387,7 +401,11 @@ const withCliProxy = async (
       local.once('message', () => { resolve({ local, closeCode: null }); });
       local.once('close', (closeCode) => { resolve({ local, closeCode }); });
     }), { timeout: 4000 });
-    await run({ tokenFile, bearers, dial, notices: () => error.mock.calls.map((call) => String(call[0])) });
+    await run({
+      tokenFile, bearers, upgrades, dial,
+      awaitOwnerFor: (token) => { awaitingOwner.add(`Bearer ${token}`); },
+      notices: () => error.mock.calls.map((call) => String(call[0])),
+    });
     const printed = JSON.stringify([log, error, stdout, stderr].map((spy) => spy.mock.calls));
     expect(printed).not.toContain('fixture-token');
   } finally {
@@ -439,6 +457,17 @@ describe('ws proxy token source', () => {
       await writeFile(tokenFile, `${tokenB}\n`);
       expect((await dial()).closeCode).toBeNull();
       expect(bearers).toEqual([`Bearer ${tokenA}`, `Bearer ${tokenB}`]);
+    });
+  });
+
+  it('does not carry a pending approval of the previous token over to the rotated one', async () => {
+    await withCliProxy((tokenFile) => ({ args: ['--token-file', tokenFile] }), async ({ tokenFile, upgrades, dial, awaitOwnerFor }) => {
+      awaitOwnerFor(tokenA);
+      expect((await dial()).closeCode).toBe(1013);
+      expect((await dial()).closeCode).toBe(1013);
+      await writeFile(tokenFile, `${tokenB}\n`);
+      expect((await dial()).closeCode).toBeNull();
+      expect(upgrades).toEqual([[`Bearer ${tokenA}`, null], [`Bearer ${tokenA}`, projectId], [`Bearer ${tokenB}`, null]]);
     });
   });
 

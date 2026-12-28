@@ -3457,9 +3457,9 @@ const buildProgram = (options: RunCliOptions): Command => {
       const json = globals().json;
       await withClient(json, 'websocket', async (api, resolved) => {
         const { tokenFile } = resolved;
-        const currentApi = tokenFile === undefined ? undefined : async (): Promise<Result<ApiClient, AppError>> => {
+        const currentApi = tokenFile === undefined ? undefined : async (): Promise<Result<{ api: ApiClient; credential: string }, AppError>> => {
           const token = await rereadTokenFile(tokenFile);
-          return token.ok ? ok(client(resolved, token.value)) : token;
+          return token.ok ? ok({ api: client(resolved, token.value), credential: token.value }) : token;
         };
         const controller = new AbortController();
         const stop = (): void => { controller.abort(); };
