@@ -343,6 +343,7 @@ describe('WebSocket command boundaries', () => {
 
 const tokenA = 'ztab_fixture-token-a';
 const tokenB = 'ztab_fixture-token-b';
+const tokenC = 'ztab_fixture-token-c';
 const authRequired = '{"type":"auth_required","ha_version":"2026.12.0"}';
 
 interface RunningProxy {
@@ -429,6 +430,7 @@ describe('ws proxy token source', () => {
   it.each([
     ['--token-file', (tokenFile: string) => ({ args: ['--token-file', tokenFile] })],
     ['ZTAB_TOKEN_FILE', (tokenFile: string) => ({ env: { ZTAB_TOKEN_FILE: tokenFile } })],
+    ['ZTAB_TOKEN_FILE beside ZTAB_TOKEN', (tokenFile: string) => ({ env: { ZTAB_TOKEN_FILE: tokenFile, ZTAB_TOKEN: tokenC } })],
   ])('uses the rotated token from %s for a new connection and keeps the open session', async (_name, source) => {
     await withCliProxy(source, async ({ tokenFile, bearers, dial, notices }) => {
       const first = await dial();
@@ -471,15 +473,21 @@ describe('ws proxy token source', () => {
     });
   });
 
-  it.each([
-    ['--token', (tokenFile: string) => ({ args: ['--token', tokenA], env: { ZTAB_TOKEN_FILE: tokenFile } })],
-    ['ZTAB_TOKEN', () => ({ env: { ZTAB_TOKEN: tokenA } })],
-  ])('keeps the token given by %s when a token file changes', async (_name, source) => {
-    await withCliProxy(source, async ({ tokenFile, bearers, dial }) => {
+  it('keeps the token given by --token when the token file named in the environment changes', async () => {
+    await withCliProxy((tokenFile) => ({ args: ['--token', tokenA], env: { ZTAB_TOKEN_FILE: tokenFile } }), async ({ tokenFile, bearers, dial }) => {
       await hangUp((await dial()).local);
       await writeFile(tokenFile, `${tokenB}\n`);
       expect((await dial()).closeCode).toBeNull();
       expect(bearers).toEqual([`Bearer ${tokenA}`, `Bearer ${tokenA}`]);
+    });
+  });
+
+  it('reuses the token given by ZTAB_TOKEN for every connection when no token file is named', async () => {
+    await withCliProxy(() => ({ env: { ZTAB_TOKEN: tokenA } }), async ({ bearers, dial, notices }) => {
+      await hangUp((await dial()).local);
+      expect((await dial()).closeCode).toBeNull();
+      expect(bearers).toEqual([`Bearer ${tokenA}`, `Bearer ${tokenA}`]);
+      expect(notices()).toEqual([]);
     });
   });
 });
