@@ -1193,6 +1193,42 @@ describe('buildApp', () => {
     );
   });
 
+  it.each([
+    ['secretPoolCreate', { name: 'personal-apis' }],
+    [
+      'secretCreate',
+      {
+        poolId: '00000000-0000-4000-8000-000000000001',
+        name: 'todoist',
+        value: 'planted-secret-value-0123',
+        placement: { kind: 'header', name: 'Authorization', scheme: 'bearer' },
+        hosts: [{ host: 'api.example.com', scheme: 'https' }],
+      },
+    ],
+    ['secretRotate', { value: 'planted-secret-value-0123' }],
+  ] as const)('refuses a valid %s request from a device credential without a write or an audit event', async (route, body) => {
+    const write = vi.fn(() => Promise.resolve(err(notFound('Secret not found'))));
+    const append = vi.fn(deps.auditEvents.append);
+    const pool = { id: '00000000-0000-4000-8000-000000000001', name: 'personal-apis', description: '', createdAt: now, updatedAt: now };
+    const app = buildApp(
+      ownerReadyDeps({
+        auditEvents: { ...deps.auditEvents, append },
+        credentials: { ...deps.credentials, findById: (id) => Promise.resolve(id === credential.id ? credential : null) },
+        secrets: { ...deps.secrets, findPoolById: () => Promise.resolve(pool), createPool: write, create: write, rotate: write },
+      }),
+    );
+    const response = await app.request(API_ROUTES[route].path.replace(':id', '00000000-0000-4000-8000-000000000001'), {
+      method: API_ROUTES[route].method,
+      headers: { ...jsonType, authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ ok: false, error: { code: 'forbidden', message: 'Actor agent cannot secret:manage' } });
+    expect(write).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+  });
+
   it('omits owner-only routes on the agent listener, including anonymous setup and session routes', async () => {
     const ownerOnly = API_ROUTE_DOCS.filter((doc) => {
       if (doc.capability === null) return /^(ownerInit|ownerSessionCreate|ownerWhoami)$/u.test(doc.route);

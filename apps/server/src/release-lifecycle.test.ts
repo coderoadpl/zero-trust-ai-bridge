@@ -412,6 +412,61 @@ describe('release routes', () => {
   }, 120_000);
 });
 
+describe('agent-only release routes', () => {
+  const agentOnlyRoutes = ['registryReleases', 'releaseRequest', 'releaseCollect', 'releaseReport'] as const;
+  const ownerSession = async (): Promise<Record<string, string>> => {
+    const response = await buildApp(deps).request(API_ROUTES.ownerSessionCreate.path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ownerToken }),
+    });
+    const cookie = response.headers.get('set-cookie')?.split(';')[0];
+    if (cookie === undefined) throw new Error('no session cookie');
+    return { cookie, 'sec-fetch-site': 'same-origin' };
+  };
+  const unauthenticated = { status: 401, error: { code: 'unauthorized' } };
+  const wrongRole = { status: 403, error: { code: 'forbidden', message: 'Actor owner cannot release:request' } };
+
+  it.each<[string, readonly (typeof agentOnlyRoutes)[number][], () => Promise<Record<string, string>>, typeof unauthenticated]>([
+    ['a request without a bearer', agentOnlyRoutes, () => Promise.resolve({}), unauthenticated],
+    ['a malformed bearer', agentOnlyRoutes, () => Promise.resolve({ authorization: 'Bearer ztab_not-a-token' }), unauthenticated],
+    ['an owner session', agentOnlyRoutes, ownerSession, wrongRole],
+    ['the owner token', ['releaseReport'], () => Promise.resolve({ authorization: `Bearer ${ownerToken}` }), wrongRole],
+  ])('refuse %s without exposing the value or changing a release', async (_caller, routes, callerHeaders, refusal) => {
+    const w = await world();
+    const collectable = await w.requested();
+    data(await w.approve(collectable.id), releaseDetailOutputSchema);
+    const reportable = await w.requested();
+    data(await w.approve(reportable.id), releaseDetailOutputSchema);
+    data(await w.collect(reportable.id), releaseCollectOutputSchema);
+    const requests = {
+      registryReleases: { id: '', body: undefined },
+      releaseRequest: { id: '', body: { profile: w.profile.name, claim } },
+      releaseCollect: { id: collectable.id, body: undefined },
+      releaseReport: { id: reportable.id, body: { exitCode: 0, signal: null, durationMs: 5 } },
+    };
+    const state = async () => ({
+      releases: data(await owner('GET', `/api/releases?profile=${w.profile.id}`), releasesListOutputSchema),
+      audit: (await deps.auditEvents.list()).filter((event) => event.action.startsWith('release.')),
+    });
+    const headers = await callerHeaders();
+    const before = await state();
+    expect(before.releases).toHaveLength(2);
+    for (const route of routes) {
+      const { id, body } = requests[route];
+      const response = await buildApp(deps).request(API_ROUTES[route].path.replace(':id', id), {
+        method: API_ROUTES[route].method,
+        headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const text = await response.text();
+      expect({ route, status: response.status, envelope: envelopeSchema.parse(JSON.parse(text)) }).toMatchObject({ route, status: refusal.status, envelope: { ok: false, error: refusal.error } });
+      expect(exposedForms(text, [w.value])).toEqual([]);
+    }
+    expect(await state()).toEqual(before);
+  }, 120_000);
+});
+
 type ReleaseRoute = Extract<
   (typeof API_ROUTE_DOCS)[number]['route'],
   `release${string}` | 'registryReleases'
