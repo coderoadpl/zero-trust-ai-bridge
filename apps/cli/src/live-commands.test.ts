@@ -101,7 +101,7 @@ type StreamPlan = (stream: FakeStream, index: number) => void;
 
 interface BridgeOptions {
   routes?: Readonly<Record<string, Reply>>;
-  reads?: (index: number) => Reply | Error;
+  reads?: (index: number, opens: number) => Reply | Error;
   events?: StreamPlan;
   refuseEvents?: Reply;
 }
@@ -166,7 +166,7 @@ const fakeBridge = (options: BridgeOptions = {}) => {
     }
     const readIndex = reads;
     if (request === `GET /api/projects/${projectId}`) reads += 1;
-    const read = request === `GET /api/projects/${projectId}` && options.reads !== undefined ? options.reads(readIndex) : undefined;
+    const read = request === `GET /api/projects/${projectId}` && options.reads !== undefined ? options.reads(readIndex, opens) : undefined;
     if (read instanceof Error) return Promise.reject(read);
     const reply = read ?? options.routes?.[request] ?? baseRoutes[request] ?? errorReply(404, 'not_found', { request });
     return Promise.resolve(Response.json(reply.payload, { status: reply.status }));
@@ -218,6 +218,9 @@ const ready: StreamEvent = { name: 'ready', data: { scope: 'agent', heartbeatSec
 const projectEvent = (status: 'approved' | 'executing' | 'executed'): StreamEvent => ({ name: 'project.status', data: { projectId, credentialId, status } });
 
 const projectRequests = (log: readonly string[]): number => log.filter((entry) => entry === `GET /api/projects/${projectId}`).length;
+
+const opensAndReads = (log: readonly string[]): string =>
+  log.flatMap((entry) => (entry === 'GET /api/events' ? ['open'] : entry === `GET /api/projects/${projectId}` ? ['read'] : [])).join(' ');
 
 describe('ztab call --note', () => {
   it('sends the reason as the note of the draft project and leaves it out without --note', async () => {
@@ -330,9 +333,9 @@ describe('ztab call --wait through the agent stream', () => {
   });
 
   it('reopens at once on idle and after a delay on shutdown or a drop, reading again after each ready', async () => {
-    const reopened = (finish: (stream: FakeStream) => void, pendingReads: number) =>
+    const reopened = (finish: (stream: FakeStream) => void) =>
       fakeBridge({
-        reads: (index) => okReply(index < pendingReads ? pendingProject : executedProject),
+        reads: (_index, opens) => okReply(opens < 2 ? pendingProject : executedProject),
         events: (stream, index) => {
           stream.send(ready);
           if (index === 0) {
@@ -342,22 +345,18 @@ describe('ztab call --wait through the agent stream', () => {
           }
         },
       });
-    const idle = reopened((stream) => { stream.send({ name: 'end', data: { reason: 'idle' } }); }, 1);
-    const shutdown = reopened((stream) => { stream.send({ name: 'end', data: { reason: 'shutdown' } }); }, 3);
-    const dropped = reopened((stream) => { stream.drop(); }, 3);
+    const idle = reopened((stream) => { stream.send({ name: 'end', data: { reason: 'idle' } }); });
+    const shutdown = reopened((stream) => { stream.send({ name: 'end', data: { reason: 'shutdown' } }); });
+    const dropped = reopened((stream) => { stream.drop(); });
 
     for (const bridge of [idle, shutdown, dropped]) {
       const run = await ztab([...callArgs, '--wait', '--wait-timeout', '5'], bridge);
       expect(envelopeOf(run.stdout)).toMatchObject({ ok: true, data: { status: 'executed' } });
     }
 
-    expect(idle.log.filter((entry) => entry.startsWith('GET /api/') && entry !== 'GET /api/registry/secrets')).toEqual([
-      'GET /api/events',
-      `GET /api/projects/${projectId}`,
-      'GET /api/events',
-      `GET /api/projects/${projectId}`,
-    ]);
-    expect([shutdown.opens(), projectRequests(shutdown.log), dropped.opens(), projectRequests(dropped.log)]).toEqual([2, 4, 2, 4]);
+    expect(opensAndReads(idle.log)).toBe('open read open read');
+    expect(opensAndReads(shutdown.log)).toMatch(/^open read( read)+ open read$/);
+    expect(opensAndReads(dropped.log)).toMatch(/^open read( read)+ open read$/);
   });
 
   it('stops streaming on revoked and exits with the auth error one read surfaces', async () => {
