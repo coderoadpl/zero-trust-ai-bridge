@@ -794,7 +794,7 @@ const verifiedOwnerRequest = async (deps: AppDeps, c: Context): Promise<boolean>
 };
 
 const globalRequestBucket = async (deps: AppDeps, c: Context): Promise<GlobalRateLimitBucket> =>
-  (await verifiedOwnerRequest(deps, c)) ? 'global_owner_requests_per_minute' : 'global_requests_per_minute';
+  (await verifiedOwnerRequest(deps, c).catch(() => false)) ? 'global_owner_requests_per_minute' : 'global_requests_per_minute';
 
 const probeRoutes = [API_ROUTES.healthLive, API_ROUTES.healthReady];
 const isProbeRequest = (c: Context): boolean => probeRoutes.some((route) => c.req.method === route.method && c.req.path === route.path);
