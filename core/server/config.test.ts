@@ -136,6 +136,14 @@ describe('serverEnvSchema', () => {
     });
   });
 
+  it('moves the migration ledger only for the postgres driver', () => {
+    const postgres = { ZTAB_MASTER_KEY: masterKey, ZTAB_DB_DRIVER: 'postgres', DATABASE_URL: 'postgres://127.0.0.1:5432/ztab' };
+    expect(serverEnvSchema.parse(postgres).ZTAB_DB_MIGRATIONS_SCHEMA).toBe('drizzle');
+    expect(serverEnvSchema.parse({ ...postgres, ZTAB_DB_MIGRATIONS_SCHEMA: 'public' }).ZTAB_DB_MIGRATIONS_SCHEMA).toBe('public');
+    expect(serverEnvSchema.safeParse({ ...postgres, ZTAB_DB_MIGRATIONS_SCHEMA: 'public"; drop' }).success).toBe(false);
+    expect(serverEnvSchema.safeParse({ ZTAB_MASTER_KEY: masterKey, ZTAB_DB_MIGRATIONS_SCHEMA: 'public' }).success).toBe(false);
+  });
+
   it('treats a blank value as unset', () => {
     expect(serverEnvSchema.parse({ ZTAB_MASTER_KEY: masterKey, ZTAB_DB_PATH: '', ZTAB_DB_DRIVER: '' })).toMatchObject({
       ZTAB_DB_PATH: './data',

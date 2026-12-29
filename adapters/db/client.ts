@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { sql, type SQL } from 'drizzle-orm';
 import { drizzle as drizzleNodePg } from 'drizzle-orm/node-postgres';
-import { migrate as migrateNodePg } from 'drizzle-orm/node-postgres/migrator';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import pg from 'pg';
@@ -23,6 +22,7 @@ import type {
   StatusEventPublisher,
 } from '#core/server/index.js';
 
+import { applyPostgresMigrations } from './apply-migrations.js';
 import { countLegacyEncryptedBlobs, upgradeLegacyEncryptedBlobs } from './encrypted-columns.js';
 import { createNotificationOutbox } from './notification-outbox.js';
 import { createGlobalRateLimitPort, createRateLimitPort } from './rate-limit.js';
@@ -30,6 +30,7 @@ import { createLedgerRepositories } from './repositories.js';
 import * as schema from './schema.js';
 import { createSecretMaterialReader, type SecretMaterialReader } from './secret-repository.js';
 
+export const MIGRATIONS_TABLE = '__drizzle_migrations';
 export const migrationsFolder = fileURLToPath(new URL('../../drizzle', import.meta.url));
 const privateDirectoryMode = 0o700;
 
@@ -42,6 +43,7 @@ export interface DbHandle {
   secretMaterial: SecretMaterialReader;
   legacyCiphertext: LegacyCiphertext;
   migrate: () => Promise<void>;
+  migrationsSchema: string;
   execute: (query: SQL) => Promise<unknown>;
   dumpDataDirGzip?: () => Promise<Blob | File>;
   migrationsHead: () => Promise<string | null>;
@@ -81,6 +83,11 @@ const migrationHash = (result: unknown): string | null => {
   const row = firstRow(result);
   return typeof row === 'object' && row !== null && 'hash' in row && typeof row.hash === 'string' ? row.hash : null;
 };
+
+const readMigrationsHead = async (db: QueryableDb, migrationsSchema: string): Promise<string | null> =>
+  migrationHash(await db.execute(sql`
+    select hash from ${sql.identifier(migrationsSchema)}.${sql.identifier(MIGRATIONS_TABLE)} order by created_at desc limit 1
+  `));
 
 const healthPort = (db: QueryableDb): HealthPort => ({
   pingDatabase: async () => {
@@ -134,6 +141,7 @@ const projectExecutionLocker = (openSession: AdvisoryLockSessionFactory) => {
 
 const pgliteHandle = async (
   dataDir: string,
+  migrationsSchema: string,
   encryptor: EncryptorPort,
   hasher: HasherPort,
   loadDataDir: Blob | File | undefined,
@@ -162,19 +170,19 @@ const pgliteHandle = async (
     notificationOutbox: createNotificationOutbox(db),
     secretMaterial: createSecretMaterialReader(db, encryptor),
     legacyCiphertext: legacyCiphertextFor(db, encryptor),
-    migrate: () => migratePglite(db, { migrationsFolder }),
+    migrate: () => migratePglite(db, { migrationsFolder, migrationsSchema }),
+    migrationsSchema,
     execute: (query) => db.execute(query),
     dumpDataDirGzip: async () => {
       await client.syncToFs();
       return client.dumpDataDir('gzip');
     },
-    migrationsHead: async () =>
-      migrationHash(await db.execute(sql`select hash from drizzle.__drizzle_migrations order by created_at desc limit 1`)),
+    migrationsHead: () => readMigrationsHead(db, migrationsSchema),
     close: () => client.close(),
   };
 };
 
-const nodePgHandle = (connectionString: string, encryptor: EncryptorPort, hasher: HasherPort, events: StatusEventPublisher | undefined): DbHandle => {
+const nodePgHandle = (connectionString: string, migrationsSchema: string, encryptor: EncryptorPort, hasher: HasherPort, events: StatusEventPublisher | undefined): DbHandle => {
   const pool = new pg.Pool({ connectionString });
   const db = drizzleNodePg(pool, { schema });
   const executionLocker = projectExecutionLocker(async (projectId) => {
@@ -198,10 +206,10 @@ const nodePgHandle = (connectionString: string, encryptor: EncryptorPort, hasher
     notificationOutbox: createNotificationOutbox(db),
     secretMaterial: createSecretMaterialReader(db, encryptor),
     legacyCiphertext: legacyCiphertextFor(db, encryptor),
-    migrate: () => migrateNodePg(db, { migrationsFolder }),
+    migrate: () => applyPostgresMigrations(pool, { migrationsFolder, migrationsSchema, migrationsTable: MIGRATIONS_TABLE }),
+    migrationsSchema,
     execute: (query) => db.execute(query),
-    migrationsHead: async () =>
-      migrationHash(await db.execute(sql`select hash from drizzle.__drizzle_migrations order by created_at desc limit 1`)),
+    migrationsHead: () => readMigrationsHead(db, migrationsSchema),
     close: () => pool.end(),
   };
 };
@@ -212,9 +220,9 @@ export const createDb = async (
   hasher: HasherPort,
   options: { pgliteLoadDataDir?: Blob | File; events?: StatusEventPublisher } = {},
 ): Promise<DbHandle> => {
-  if (env.ZTAB_DB_DRIVER === 'pglite') return pgliteHandle(env.ZTAB_DB_PATH, encryptor, hasher, options.pgliteLoadDataDir, options.events);
+  if (env.ZTAB_DB_DRIVER === 'pglite') return pgliteHandle(env.ZTAB_DB_PATH, env.ZTAB_DB_MIGRATIONS_SCHEMA, encryptor, hasher, options.pgliteLoadDataDir, options.events);
   if (env.DATABASE_URL === undefined) {
     throw new Error('DATABASE_URL is required when ZTAB_DB_DRIVER=postgres');
   }
-  return nodePgHandle(env.DATABASE_URL, encryptor, hasher, options.events);
+  return nodePgHandle(env.DATABASE_URL, env.ZTAB_DB_MIGRATIONS_SCHEMA, encryptor, hasher, options.events);
 };

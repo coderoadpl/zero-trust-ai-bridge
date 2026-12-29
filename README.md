@@ -66,7 +66,9 @@ only synthetic values.
 (`./data`, gitignored) — no Postgres daemon required. Set
 `ZTAB_DB_DRIVER=postgres` with `DATABASE_URL` to run against node-postgres
 instead; `pnpm run db:migrate` applies the same `drizzle/` migrations on either
-driver.
+driver. The migration ledger lives in the schema `drizzle`. A managed service that does not
+let a role create schemas needs `ZTAB_DB_MIGRATIONS_SCHEMA=public`, set for the migration and
+the server alike, before the first migration: changing it later makes the ledger look empty.
 
 ## Running as a service
 

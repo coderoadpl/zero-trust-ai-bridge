@@ -59,6 +59,7 @@ describe('createDb', () => {
           APP_COMMIT_SHA: 'local',
           DATABASE_URL: undefined,
           ZTAB_DB_DRIVER: 'postgres',
+          ZTAB_DB_MIGRATIONS_SCHEMA: 'drizzle',
           ZTAB_DB_PATH: './data',
           ZTAB_GMAIL_ADAPTER: 'real',
           ZTAB_DRIVE_ADAPTER: 'real',
