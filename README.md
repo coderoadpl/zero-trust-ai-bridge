@@ -106,6 +106,25 @@ On macOS, pass `--platform darwin`; logs go under
 file. The installer adds the data directory, the backup directory and the parent
 directories of the anchor file and of the setup-code file.
 
+## Published server image
+
+Every commit on `main` whose `check` and `smoke` pass is published by
+`.github/workflows/release-image.yml` as `ghcr.io/coderoadpl/ztab-server:<commit>` for
+`linux/amd64`, with a build provenance attestation. An existing tag is never overwritten.
+Deploy by digest, and check the attestation first:
+
+```bash
+gh attestation verify oci://ghcr.io/coderoadpl/ztab-server@sha256:<digest> \
+    --repo coderoadpl/zero-trust-ai-bridge \
+    --signer-workflow coderoadpl/zero-trust-ai-bridge/.github/workflows/release-image.yml \
+    --source-digest <commit>
+```
+
+The attestation proves which commit and workflow built the image, not that the commit is
+safe. The separated-broker deployment in
+[`docs/ops/prod-1-deployment.md`](docs/ops/prod-1-deployment.md) still promotes only images
+that the owner built and signed.
+
 ## Migrating from the google-ai-bridge names
 
 The project was renamed with no compatibility layer: the CLI is `ztab`, environment
