@@ -156,7 +156,9 @@ Home Assistant client, run `ztab --json ws proxy` with `--secret` and optionally
 
 Point a local client at `data.url` and use any dummy access token. Keep the
 proxy running only while you use it, and treat the full URL as private: its
-path contains a per-proxy access key. One local client at a time. Browser origins
+path contains a per-proxy access key. When the token comes from a file, the proxy
+re-reads it for each new connection, so a rotated token needs no restart; if the
+file is unusable, only that connection is refused. One local client at a time. Browser origins
 are rejected by default; `--allow-origin https://ha-ui.example.org` opts into
 one exact trusted browser origin, without bypassing the access key. Do not fetch
 or pass the real Home Assistant token.

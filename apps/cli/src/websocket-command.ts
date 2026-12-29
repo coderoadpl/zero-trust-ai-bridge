@@ -17,6 +17,7 @@ import { ownerWaitLine } from './live-waits.js';
 import { connectBridge, frameJson, linkSockets, openLocalListener } from './websocket-transport.js';
 
 type Api = ReturnType<typeof createApiClient>;
+type CurrentApi = () => Promise<Result<{ api: Api; credential: string }, AppError>>;
 type WaitForProject = (api: Api, id: string, timeoutSeconds: number, signal?: AbortSignal) => Promise<Result<ProjectGetOutput, AppError>>;
 
 export const websocketBridgeRefusal = (server: string): AppError | null => {
@@ -66,9 +67,18 @@ const destination = async (api: Api, ref: string, filter: { origin?: string | un
   return parsed.success ? ok(parsed.data) : err(validation('Invalid WebSocket destination'));
 };
 
-const createOpen = (api: Api, target: WebsocketUpgradeInput, wait: WaitForProject, notice: (text: string) => void, seconds: number) => {
+const createOpen = (
+  initialApi: Api, target: WebsocketUpgradeInput, wait: WaitForProject, notice: (text: string) => void, seconds: number,
+  currentApi: CurrentApi = () => Promise.resolve(ok({ api: initialApi, credential: '' })),
+) => {
+  let api = initialApi;
+  let credential: string | undefined;
   let projectId: string | undefined;
   const attempt = async () => {
+    const current = await currentApi();
+    if (!current.ok) return current;
+    if (current.value.credential !== credential) projectId = undefined;
+    ({ api, credential } = current.value);
     const result = await connectBridge(await api.websocketUpgrade({ ...target, projectId }));
     if (result.ok || result.error.code === 'approval_invalid' || result.error.code === 'not_found') projectId = undefined;
     return result;
@@ -145,7 +155,9 @@ export const sendWebsocket = async (
   });
 };
 
-export const proxyWebsocket = async (api: Api, raw: unknown, wait: WaitForProject, notice: (text: string) => void, signal: AbortSignal) => {
+export const proxyWebsocket = async (
+  api: Api, raw: unknown, wait: WaitForProject, notice: (text: string) => void, signal: AbortSignal, currentApi?: CurrentApi,
+) => {
   const options = proxyOptionsSchema.safeParse(raw);
   if (!options.success) return err(validation('Expected a secret, a loopback listener (127.0.0.1:<port> or [::1]:<port>) and, if set, one exact HTTP(S) browser origin'));
   const target = await destination(api, options.data.secret, options.data);
@@ -169,7 +181,7 @@ export const proxyWebsocket = async (api: Api, raw: unknown, wait: WaitForProjec
   }
   signal.addEventListener('abort', stop, { once: true });
   server.once('close', () => { signal.removeEventListener('abort', stop); });
-  const open = createOpen(api, target.value, wait, notice, 30);
+  const open = createOpen(api, target.value, wait, notice, 30, currentApi);
   let opening = Promise.resolve();
   server.on('connection', (local) => {
     const controller = new AbortController();
