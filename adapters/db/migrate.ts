@@ -7,7 +7,7 @@ import { sha256Hasher } from '#adapters/crypto/hasher.js';
 import { EXIT_CODE_BY_ERROR_CODE } from '#core/contract/index.js';
 import { serverEnvSchema, type ServerEnv } from '#core/server/index.js';
 
-import { createDb, migrationsFolder, type DbHandle } from './client.js';
+import { createDb, MIGRATIONS_TABLE, migrationsFolder, type DbHandle } from './client.js';
 
 const migrationHistoryPresence = z.object({ rows: z.tuple([z.object({ present: z.boolean() })]) });
 const appliedMigrationHistory = z.object({ rows: z.array(z.object({ hash: z.string(), appliedAt: z.string().nullable() })) });
@@ -16,14 +16,15 @@ export class MigrationPreflightError extends Error {
   readonly code = 'preflight_failed';
 }
 
-const assertMigrationHistory = async (db: Pick<DbHandle, 'execute'>, stage: 'migrate' | 'boot'): Promise<string | null> => {
+const assertMigrationHistory = async (db: Pick<DbHandle, 'execute' | 'migrationsSchema'>, stage: 'migrate' | 'boot'): Promise<string | null> => {
   const migrations = readMigrationFiles({ migrationsFolder });
   const presence = migrationHistoryPresence.parse(await db.execute(sql`
-    select to_regclass('drizzle.__drizzle_migrations') is not null as present
+    select to_regclass(${`${db.migrationsSchema}.${MIGRATIONS_TABLE}`}) is not null as present
   `));
   const applied = presence.rows[0].present
     ? appliedMigrationHistory.safeParse(await db.execute(sql`
-        select hash, created_at::text as "appliedAt" from drizzle.__drizzle_migrations order by created_at, id
+        select hash, created_at::text as "appliedAt"
+        from ${sql.identifier(db.migrationsSchema)}.${sql.identifier(MIGRATIONS_TABLE)} order by created_at, id
       `))
     : null;
   if (applied !== null && !applied.success) throw new MigrationPreflightError('Invalid database migration history');

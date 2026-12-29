@@ -24,6 +24,7 @@ const notificationUrlAllowed = (value: string): boolean => {
   return url.protocol === 'https:' || (url.protocol === 'http:' && loopbackHostname(url.hostname));
 };
 
+const DEFAULT_MIGRATIONS_SCHEMA = 'drizzle';
 const EVENTS_DEFAULT_HEARTBEAT_SECONDS = 15;
 const EVENTS_DEFAULT_IDLE_SECONDS = 300;
 const EVENTS_DEFAULT_MAX_PER_CREDENTIAL = 4;
@@ -60,6 +61,7 @@ const serverEnvObjectSchema = z
     APP_COMMIT_SHA: z.preprocess(emptyToUndefined, z.string().min(1).default('local')),
     DATABASE_URL: z.preprocess(emptyToUndefined, z.url().optional()),
     ZTAB_DB_DRIVER: z.preprocess(emptyToUndefined, z.enum(['pglite', 'postgres']).default('pglite')),
+    ZTAB_DB_MIGRATIONS_SCHEMA: z.preprocess(emptyToUndefined, z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/u).default(DEFAULT_MIGRATIONS_SCHEMA)),
     ZTAB_DB_PATH: z.preprocess(emptyToUndefined, z.string().min(1).default('./data')),
     ZTAB_GMAIL_ADAPTER: z.preprocess(emptyToUndefined, z.enum(['real', 'fake']).default('real')),
     ZTAB_FAKE_GMAIL_CALL_LOG: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
@@ -159,6 +161,10 @@ export const serverEnvSchema = serverEnvObjectSchema
   .refine((env) => env.ZTAB_DB_DRIVER === 'pglite' || env.DATABASE_URL !== undefined, {
     message: 'DATABASE_URL is required when ZTAB_DB_DRIVER=postgres',
     path: ['DATABASE_URL'],
+  })
+  .refine((env) => env.ZTAB_DB_DRIVER === 'postgres' || env.ZTAB_DB_MIGRATIONS_SCHEMA === DEFAULT_MIGRATIONS_SCHEMA, {
+    message: 'ZTAB_DB_MIGRATIONS_SCHEMA is accepted only when ZTAB_DB_DRIVER=postgres',
+    path: ['ZTAB_DB_MIGRATIONS_SCHEMA'],
   })
   .refine((env) => env.ZTAB_LISTENERS !== undefined || env.ZTAB_OWNER_ALLOW_REMOTE || ['127.0.0.1', '::1', 'localhost'].includes(env.ZTAB_HOST), {
     message: 'ZTAB_OWNER_ALLOW_REMOTE=true is required when ZTAB_HOST is not loopback',
