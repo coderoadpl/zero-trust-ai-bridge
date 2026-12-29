@@ -14,29 +14,30 @@ import { assertCurrentMigrations, migrate } from './migrate.js';
 const laneUrl = new URL(z.url().parse(process.env.DATABASE_URL));
 const suffix = `managed_${process.pid}`;
 const role = `ztab_${suffix}`;
+const serverRole = `ztab_server_${suffix}`;
 const database = `ztab_${suffix}`;
 const password = randomBytes(24).toString('base64url');
 const masterKey = randomBytes(32).toString('base64');
 const admin = new pg.Client({ connectionString: laneUrl.toString() });
 
-const urlFor = (options: { asRole: boolean }): string => {
+const urlFor = (asRole?: string): string => {
   const url = new URL(laneUrl);
   url.pathname = `/${database}`;
-  if (options.asRole) {
-    url.username = role;
+  if (asRole !== undefined) {
+    url.username = asRole;
     url.password = password;
   }
   return url.toString();
 };
-const envFor = (migrationsSchema: string) =>
+const envFor = (migrationsSchema: string, asRole = role) =>
   serverEnvSchema.parse({
     ZTAB_MASTER_KEY: masterKey,
     ZTAB_DB_DRIVER: 'postgres',
     ZTAB_DB_MIGRATIONS_SCHEMA: migrationsSchema,
-    DATABASE_URL: urlFor({ asRole: true }),
+    DATABASE_URL: urlFor(asRole),
   });
 const inDatabase = async <Output>(run: (client: pg.Client) => Promise<Output>): Promise<Output> => {
-  const client = new pg.Client({ connectionString: urlFor({ asRole: false }) });
+  const client = new pg.Client({ connectionString: urlFor() });
   await client.connect();
   try {
     return await run(client);
@@ -54,7 +55,12 @@ const expectMigratedOnce = async (schema: string): Promise<void> => {
   const applied = await ledgerRows(schema);
   expect(applied).toBeGreaterThan(0);
 
-  const db = await createDb(env, createAesGcmEncryptor(masterKey), sha256Hasher);
+  await inDatabase(async (client) => {
+    const [ledgerSchema, server] = [client.escapeIdentifier(schema), client.escapeIdentifier(serverRole)];
+    await client.query(`grant usage on schema ${ledgerSchema} to ${server}`);
+    await client.query(`grant select on ${ledgerSchema}.__drizzle_migrations to ${server}`);
+  });
+  const db = await createDb(envFor(schema, serverRole), createAesGcmEncryptor(masterKey), sha256Hasher);
   try {
     expect(await assertCurrentMigrations(db)).toBe(await db.migrationsHead());
   } finally {
@@ -67,7 +73,9 @@ const expectMigratedOnce = async (schema: string): Promise<void> => {
 
 beforeAll(async () => {
   await admin.connect();
-  await admin.query(`create role ${admin.escapeIdentifier(role)} login password ${admin.escapeLiteral(password)}`);
+  for (const name of [role, serverRole]) {
+    await admin.query(`create role ${admin.escapeIdentifier(name)} login password ${admin.escapeLiteral(password)}`);
+  }
 });
 
 beforeEach(async () => {
@@ -80,7 +88,7 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
-  await admin.query(`drop role if exists ${admin.escapeIdentifier(role)}`);
+  for (const name of [role, serverRole]) await admin.query(`drop role if exists ${admin.escapeIdentifier(name)}`);
   await admin.end();
 });
 
@@ -89,12 +97,12 @@ describe('a role that may not create schemas', () => {
     await expect(migrate(envFor('drizzle'))).rejects.toThrow(/permission denied for database/u);
   });
 
-  it('migrates into a ledger schema created for it, boots, and applies nothing twice', async () => {
+  it('migrates into a ledger schema created for it, lets a read-only role check it, and applies nothing twice', async () => {
     await inDatabase((client) => client.query(`create schema drizzle authorization ${client.escapeIdentifier(role)}`));
     await expectMigratedOnce('drizzle');
   });
 
-  it('migrates with the ledger in public, boots, and applies nothing twice', async () => {
+  it('migrates with the ledger in public, lets a read-only role check it, and applies nothing twice', async () => {
     await expectMigratedOnce('public');
   });
 });
