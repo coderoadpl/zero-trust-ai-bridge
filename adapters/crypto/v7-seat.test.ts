@@ -202,6 +202,61 @@ describe('v7 local seat store', () => {
     expect(createV7SeatSession(directory, stored, () => now + 20).sample()).toBe(now + 20);
   }));
 
+  it('escalates observation coverage to the 128 ms horizon before refusing and still refuses above it', () => withDirectory(async (directory) => {
+    const { executor } = await fixture();
+    const first = value(await createV7SeatRecord(directory, executor, now));
+    const steps = [0, 10, 10, 10, 15, 35, 100];
+    let ramp = now;
+    let index = 0;
+    const rampSeat = createV7SeatSession(directory, first, () => {
+      ramp += steps[index++] ?? 1;
+      return ramp;
+    });
+    const issued = vi.fn((permit: V7EffectPermit, actual: number) => ({ permit, actual }));
+    const covered = await rampSeat.gate(v7EffectDeadline(now + 10_000))(issued);
+    expect(covered.ok).toBe(true);
+    expect(issued).toHaveBeenCalledOnce();
+    if (covered.ok) {
+      expect(covered.value.actual).toBe(now + 180);
+      expect(covered.value.permit.clockFloor).toBe(now + 208);
+    }
+    const stored = value(await loadV7Seat(join(directory, v7SeatFile)));
+    expect(stored.record.body.clockFloor).toBe(now + 208);
+    let drifting = stored.record.body.clockFloor;
+    let calls = 0;
+    const slowSeat = createV7SeatSession(directory, stored, () => {
+      if (calls++ > 0) drifting += 129;
+      return drifting;
+    });
+    const blocked = vi.fn(() => 'blocked');
+    expect(await slowSeat.gate(v7EffectDeadline(drifting + 10_000))(blocked))
+      .toEqual(err(conflict('Could not confirm a current v7 clock observation')));
+    expect(blocked).not.toHaveBeenCalled();
+  }));
+
+  it('admits a latency ramp on the 2x forecast attempt that 1.25x-only coverage refuses', () => withDirectory(async (directory) => {
+    const { executor } = await fixture();
+    const first = value(await createV7SeatRecord(directory, executor, now));
+    const steps = [0, 10, 10, 10, 20, 35, 50];
+    let ramp = now;
+    let index = 0;
+    const seat = createV7SeatSession(directory, first, () => {
+      ramp += steps[index++] ?? 1;
+      return ramp;
+    });
+    const issued = vi.fn((permit: V7EffectPermit, actual: number) => ({ permit, actual }));
+    const covered = await seat.gate(v7EffectDeadline(now + 10_000))(issued);
+    expect(covered.ok).toBe(true);
+    expect(issued).toHaveBeenCalledOnce();
+    expect(index).toBe(6);
+    if (covered.ok) {
+      expect(covered.value.actual).toBe(now + 85);
+      expect(covered.value.permit.clockFloor).toBe(now + 90);
+    }
+    const stored = value(await loadV7Seat(join(directory, v7SeatFile)));
+    expect(stored.record.body.clockFloor).toBe(now + 90);
+  }));
+
   it.each(['rollback', 'expiry'] as const)('anchors the recovered high water after a %s without confirming an uncovered refusal', (mode) => withDirectory(async (directory) => {
     const { executor } = await fixture();
     const initial = value(await createV7SeatRecord(directory, executor, now));

@@ -342,8 +342,11 @@ const startCommand = (deadline: number, cap: number = v7DeviceTimeoutMs, parent?
 };
 type CommandControl = ReturnType<typeof startCommand>;
 type EffectControl = Pick<CommandControl, 'active'>;
-const coverage = (attempt: number, observed: number, progress: number, deadline: number) => attempt >= 3 && observed < deadline
-  ? observed + Math.min(maxObservationCoverageMs, Math.ceil(progress * 1.25), deadline - 1 - observed) : observed;
+const coverage = (attempt: number, observed: number, progress: number, deadline: number) => {
+  if (attempt < 3 || observed >= deadline) return observed;
+  const allowance = attempt + 1 >= observationAttempts ? maxObservationCoverageMs : Math.ceil(progress * (attempt === 3 ? 1.25 : 2));
+  return observed + Math.min(maxObservationCoverageMs, allowance, deadline - 1 - observed);
+};
 const unstableClock = () => v7ApprovalConflict('Could not confirm a current v7 clock observation');
 
 const permitIdentities = new WeakMap<V7EffectPermit, { file: string; stat: BigIntStats }>();
