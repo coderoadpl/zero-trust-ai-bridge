@@ -69,13 +69,13 @@
   "packageManager": "pnpm@10.34.5",
   "dependencies": {
     "@electric-sql/pglite": "^0.5.8",
-    "@hono/node-server": "^2.0.12",
+    "@hono/node-server": "^2.1.6",
     "@hpke/core": "1.10.1",
     "commander": "^14.0.0",
     "drizzle-orm": "^0.45.2",
     "google-auth-library": "^11.1.0",
     "googleapis": "^181.0.0",
-    "hono": "^4.8.5",
+    "hono": "^4.13.26",
     "pg": "^8.16.3",
     "re2js": "^2.8.8",
     "react": "^19.1.0",
@@ -121,6 +121,7 @@
     ],
     "overrides": {
       "handlebars": ">=4.7.10",
+      "qs": ">=6.16.1",
       "source-map-js": ">=1.2.2"
     }
   }
