@@ -5,8 +5,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY .release-dependencies/ /opt/ztab-pnpm/
 ARG ZTAB_OFFLINE_DEPS=false
-# why: no lockfile covers pnpm itself. When packageManager changes, replace the pin with the output of
-# `npm view pnpm@<version> dist.integrity`; a stale pin fails the build.
+# why: no lockfile covers pnpm itself, so its package is checked against a pin kept here.
 RUN if [ "$ZTAB_OFFLINE_DEPS" = true ]; then \
       install -m 755 /opt/ztab-pnpm/pnpm /usr/local/bin/pnpm; \
     else \

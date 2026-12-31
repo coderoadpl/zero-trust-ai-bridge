@@ -131,12 +131,17 @@ gh attestation verify oci://ghcr.io/coderoadpl/ztab-server@sha256:<digest> \
     --deny-self-hosted-runners
 ```
 
+`<commit>` is the full 40-character commit SHA, and the command needs `gh` 2.68.0 or newer.
 `--source-ref` refuses an image that a modified copy of the workflow built from another branch;
 `--deny-self-hosted-runners` refuses one built outside GitHub-hosted runners. The attestation
 proves which commit, branch and workflow built the image, not that the commit is safe. The
 separated-broker deployment in
 [`docs/ops/prod-1-deployment.md`](docs/ops/prod-1-deployment.md) still promotes only images
 that the owner built and signed.
+
+The `Dockerfile` installs pnpm from a package whose SHA-512 it pins, because no lockfile covers
+pnpm itself. When `packageManager` in `package.json` changes, replace the pin with the output of
+`npm view pnpm@<version> dist.integrity`; a stale pin fails the image build.
 
 ## Migrating from the google-ai-bridge names
 
