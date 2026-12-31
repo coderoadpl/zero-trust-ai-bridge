@@ -151,8 +151,11 @@ const startRelayFront = async (fixture: Fixture, port: number, authority: string
   return { relay, close };
 };
 
+type SmokeTools = Readonly<{ ownerTool: typeof ownerTool; v7DeviceTool: typeof v7DeviceTool }>;
+const defaultTools: SmokeTools = { ownerTool, v7DeviceTool };
+
 const approvalRoundTrip = async (port: number, authority: string, fixture: Fixture,
-  credentials: ReturnType<typeof smokeV7MailboxCredentials>, outcome: 'ok' | 'uncertain_outcome') => {
+  credentials: ReturnType<typeof smokeV7MailboxCredentials>, outcome: 'ok' | 'uncertain_outcome', tools: SmokeTools) => {
   const origin = `https://${authority}`;
   const observed: string[] = [];
   const request: typeof fetch = async (input, init) => {
@@ -170,7 +173,7 @@ const approvalRoundTrip = async (port: number, authority: string, fixture: Fixtu
   assert.equal((await requestV7Loopback(port, '/v7/inbox/intents?hint=approved', { host: authority })).status, 404);
   const front = await startRelayFront(fixture, port, authority, observed);
   try {
-    await checkV7TrialApproval(fixture, credentials, outcome, { origin, request, stage: outcome, ownerTool, v7DeviceTool, relay: front.relay,
+    await checkV7TrialApproval(fixture, credentials, outcome, { origin, request, stage: outcome, ...tools, relay: front.relay,
       step: async () => value(await runV7PollPass(fixture.executor, { relay: front.relay, token: credentials.executor })),
     });
   } finally {
@@ -183,7 +186,7 @@ const approvalRoundTrip = async (port: number, authority: string, fixture: Fixtu
 type Fixture = Awaited<ReturnType<typeof makeV7Fixture>>;
 
 export const smokeV7Approval = async (port: number, authority: string, intended: Fixture, mismatched: Fixture,
-  credentials: ReturnType<typeof smokeV7MailboxCredentials>) => {
+  credentials: ReturnType<typeof smokeV7MailboxCredentials>, tools: SmokeTools = defaultTools) => {
   const tls = await createV7FixtureAuthority(join(dirname(intended.owner), 'independent-provider'));
   const approvedLeaf = await tls.leaf('intended');
   const otherLeaf = await tls.leaf('other');
@@ -198,7 +201,7 @@ export const smokeV7Approval = async (port: number, authority: string, intended:
   });
   try {
     await provisionV7FixturePeer(intended.executor, provider.peer);
-    await approvalRoundTrip(port, authority, intended, credentials, 'ok');
+    await approvalRoundTrip(port, authority, intended, credentials, 'ok', tools);
     assert.deepEqual(provider.requests.map(({ authorization, host, method, target }) => ({
       matched: authorization === `Bearer ${intended.sentinel}`, host, method, target,
     })), [{ matched: true, host: v7FixturePeerName, method: 'GET', target: '/v7/metric' }]);
@@ -207,9 +210,9 @@ export const smokeV7Approval = async (port: number, authority: string, intended:
   }
   const wrongPeer = await startV7FixtureProvider(otherLeaf, (_request, response) => { response.writeHead(500).end(); });
   try {
-    await v7DeviceTool('pin-static', mismatched.executor, mismatched.archive, mismatched.id);
+    await tools.v7DeviceTool('pin-static', mismatched.executor, mismatched.archive, mismatched.id);
     await provisionV7FixturePeer(mismatched.executor, { ...wrongPeer.peer, ca: approvedLeaf.ca, spki: approvedLeaf.spki });
-    await approvalRoundTrip(port, authority, mismatched, credentials, 'uncertain_outcome');
+    await approvalRoundTrip(port, authority, mismatched, credentials, 'uncertain_outcome', tools);
     assert.deepEqual(wrongPeer.connections.serverNames, [v7FixturePeerName]);
     assert.equal(wrongPeer.requests.length, 0);
   } finally {

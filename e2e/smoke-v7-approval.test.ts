@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { serve, type ServerType } from '@hono/node-server';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { v7DeviceTimeoutMs } from '#core/contract/v7-approval.ts';
 import { encodeV7ExecutorRelayConfig } from '#core/contract/v7-relay.ts';
 
 import { buildV7Relay } from '../apps/control-plane/src/app.ts';
@@ -14,12 +15,29 @@ import { parseV7RelayEnv } from '../apps/control-plane/src/config.ts';
 import { runV7ScheduledPass } from '../apps/executor/src/mailbox-effect.ts';
 import { startV7TrialTls } from '../scripts/v7-trial-runtime.ts';
 import { smokeV7Approval, smokeV7MailboxCredentials } from '../scripts/smoke-v7-approval.ts';
-import { makeV7Fixture, v7DeviceTool } from '../scripts/v7-fixture.ts';
+import { makeV7Fixture, repoRoot, runV7Process } from '../scripts/v7-fixture.ts';
 import { assertV7CustodyFiles, assertV7CredentialAbsent } from '../scripts/v7-smoke-custody.ts';
 
 const withDirectory = async (run: (directory: string) => Promise<void>) => {
   const directory = await mkdtemp(join(tmpdir(), 'ztab-v7-approval-smoke-test-'));
   try { await run(directory); } finally { await rm(directory, { recursive: true, force: true }); }
+};
+
+const stoppedTools = (at: number) => {
+  const freeze = `data:text/javascript,Date.now=()=>${at}`;
+  const runTool = (entry: string) => (...args: string[]) =>
+    runV7Process(process.execPath, ['--import', freeze, join(repoRoot, entry), ...args], { timeout: v7DeviceTimeoutMs });
+  return { ownerTool: runTool('apps/owner/src/main.ts'), v7DeviceTool: runTool('apps/executor/src/main.ts') };
+};
+
+const withStoppedClock = <T>(run: (tools: ReturnType<typeof stoppedTools>) => Promise<T>) => {
+  const at = Date.now();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(at);
+  const installed = Date.now;
+  onTestFinished(() => {
+    if (Date.now === installed) now.mockRestore();
+  });
+  return run(stoppedTools(at));
 };
 
 const listen = async (fetch: Parameters<typeof serve>[0]['fetch']) => {
@@ -34,8 +52,8 @@ const listen = async (fetch: Parameters<typeof serve>[0]['fetch']) => {
 };
 
 describe('v7 approval smoke controls', () => {
-  it('serves an authenticated executor POLL through the rehearsal TLS front', () => withDirectory(async (directory) => {
-    const fixture = await makeV7Fixture(directory);
+  it('serves an authenticated executor POLL through the rehearsal TLS front', () => withStoppedClock((tools) => withDirectory(async (directory) => {
+    const fixture = await makeV7Fixture(directory, tools);
     const auth = smokeV7MailboxCredentials();
     const tls = await startV7TrialTls(directory);
     tls.watch(fixture.sentinel);
@@ -68,7 +86,7 @@ describe('v7 approval smoke controls', () => {
         await mounted.close();
       }
     } finally { await tls.close(); }
-  }), 30_000);
+  })), 30_000);
 
   it('rejects credentials in nested agent files or console output without disclosing them', () => withDirectory(async (directory) => {
     const sentinel = `synthetic-v7-${randomBytes(24).toString('hex')}`;
@@ -83,11 +101,11 @@ describe('v7 approval smoke controls', () => {
     expect(() => { assertV7CredentialAbsent(`command output: ${sentinel}`, sentinel); }).toThrow(expected);
   }));
 
-  it('requires an exact authorized GET and a separate named TLS attempt with no HTTP request', () => withDirectory(async (directory) => {
-    const intended = await makeV7Fixture(directory);
+  it('requires an exact authorized GET and a separate named TLS attempt with no HTTP request', () => withStoppedClock((tools) => withDirectory(async (directory) => {
+    const intended = await makeV7Fixture(directory, tools);
     const second = join(directory, 'second');
     await mkdir(second, { mode: 0o700 });
-    const mismatched = await makeV7Fixture(second);
+    const mismatched = await makeV7Fixture(second, tools);
     const auth = smokeV7MailboxCredentials();
     const authority = 'approval-smoke.invalid';
     const env = parseV7RelayEnv({ ...intended.configuration, ...auth.settings, ZTAB_V7_ORIGIN: `https://${authority}`, ZTAB_V7_DATA: directory });
@@ -96,8 +114,8 @@ describe('v7 approval smoke controls', () => {
     try {
       const mounted = await listen(relay.fetch);
       try {
-        await v7DeviceTool('pin-static', intended.executor, intended.archive, intended.id);
-        expect(await smokeV7Approval(mounted.port, authority, intended, mismatched, auth)).toEqual({
+        await tools.v7DeviceTool('pin-static', intended.executor, intended.archive, intended.id);
+        expect(await smokeV7Approval(mounted.port, authority, intended, mismatched, auth, tools)).toEqual({
           intendedRequests: 1, mismatchedTlsAttempts: 1, mismatchedHttpRequests: 0,
         });
       } finally {
@@ -106,5 +124,5 @@ describe('v7 approval smoke controls', () => {
     } finally {
       relay.closeMailbox();
     }
-  }), 60_000);
+  })), 60_000);
 });
