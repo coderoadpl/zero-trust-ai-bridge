@@ -5,10 +5,23 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY .release-dependencies/ /opt/ztab-pnpm/
 ARG ZTAB_OFFLINE_DEPS=false
+# why: no lockfile covers pnpm itself. When packageManager changes, replace the pin with the output of
+# `npm view pnpm@<version> dist.integrity`; a stale pin fails the build.
 RUN if [ "$ZTAB_OFFLINE_DEPS" = true ]; then \
       install -m 755 /opt/ztab-pnpm/pnpm /usr/local/bin/pnpm; \
     else \
-      npm install --global --no-fund --no-audit --no-update-notifier "$(node -p 'require("./package.json").packageManager')"; \
+      set -eu; \
+      expected='sha512-pO4F8vc2WCVb1qiYWcBlpFwopX2u+uLIk6Fo7itzFow3uR6D5X6mdlStA/AwMXRkMOi84442LgQmBfuKvIAZLg=='; \
+      package="$(node -p 'require("./package.json").packageManager')"; \
+      download="$(mktemp -d)"; \
+      tarball="$download/$(npm pack --loglevel=error --no-update-notifier --pack-destination "$download" "$package")"; \
+      actual="sha512-$(node -p 'crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64")' "$tarball")"; \
+      if [ "$actual" != "$expected" ]; then \
+        echo "$package has integrity $actual, the Dockerfile pins $expected" >&2; \
+        exit 1; \
+      fi; \
+      npm install --global --ignore-scripts --no-fund --no-audit --no-update-notifier "$tarball"; \
+      rm -r "$download"; \
     fi
 ENV npm_config_offline=${ZTAB_OFFLINE_DEPS} npm_config_store_dir=/opt/ztab-pnpm/store npm_config_manage_package_manager_versions=false
 ARG PNPM_MAX_WORKERS
