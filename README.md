@@ -110,22 +110,38 @@ directories of the anchor file and of the setup-code file.
 
 ## Published server image
 
-Every commit on `main` whose `check` and `smoke` pass is published by
-`.github/workflows/release-image.yml` as `ghcr.io/coderoadpl/ztab-server:<commit>` for
-`linux/amd64`, with a build provenance attestation. An existing tag is never overwritten.
-Deploy by digest, and check the attestation first:
+When `ci` finishes for a push to `main` and its `check` and `smoke` passed,
+`.github/workflows/release-image.yml` publishes that commit as
+`ghcr.io/coderoadpl/ztab-server:<commit>` for `linux/amd64`, with a build provenance
+attestation. A commit that was no longer the tip of `main` when its `ci` finished is skipped, so
+not every commit has an image. A manual run on `main` applies the same checks to the current tip.
+
+The workflow never overwrites an existing tag: it looks the tag up in the registry before
+building, builds only when the registry answers that the tag does not exist, and otherwise
+verifies the attestation of the existing image and leaves it in place, or fails. That is a check in
+the workflow, not a guarantee of the registry: another writer of the package could still move a
+tag. Deploy by digest, and check the attestation first:
 
 ```bash
 gh attestation verify oci://ghcr.io/coderoadpl/ztab-server@sha256:<digest> \
     --repo coderoadpl/zero-trust-ai-bridge \
     --signer-workflow coderoadpl/zero-trust-ai-bridge/.github/workflows/release-image.yml \
-    --source-digest <commit>
+    --source-digest <commit> \
+    --source-ref refs/heads/main \
+    --deny-self-hosted-runners
 ```
 
-The attestation proves which commit and workflow built the image, not that the commit is
-safe. The separated-broker deployment in
+`<commit>` is the full 40-character commit SHA, and the command needs `gh` 2.68.0 or newer.
+`--source-ref` refuses an image that a modified copy of the workflow built from another branch;
+`--deny-self-hosted-runners` refuses one built outside GitHub-hosted runners. The attestation
+proves which commit, branch and workflow built the image, not that the commit is safe. The
+separated-broker deployment in
 [`docs/ops/prod-1-deployment.md`](docs/ops/prod-1-deployment.md) still promotes only images
 that the owner built and signed.
+
+The `Dockerfile` installs pnpm from a package whose SHA-512 it pins, because no lockfile covers
+pnpm itself. When `packageManager` in `package.json` changes, replace the pin with the output of
+`npm view pnpm@<version> dist.integrity`; a stale pin fails the image build.
 
 ## Migrating from the google-ai-bridge names
 
@@ -158,11 +174,12 @@ binary without Docker, a system install or a daemon. It is opt-in and not part
 of `pnpm run check`. The script (`scripts/test-postgres.ts`) creates a temporary
 data directory, starts the `embedded-postgres` binary on a free loopback port in
 47400-47499 with a random password, runs `pnpm run db:migrate` against it, then
-runs the `postgres` vitest project (`adapters/db/repositories.postgres.test.ts`):
-the shared ledger repository suite (`adapters/db/repository-suite.ts`, also run on
-PGlite) on a fresh clone of the migrated database per test, the SEC-16 contention
-test (two child processes execute the same project; exactly one runs, the other
-gets `conflict`) and the US-058 global limiter shared by two processes. Postgres
+runs the `postgres` vitest project, which is every `adapters/**/*.postgres.test.ts`.
+Among them, `adapters/db/repositories.postgres.test.ts` runs the shared ledger
+repository suite (`adapters/db/repository-suite.ts`, also run on PGlite) on a fresh
+clone of the migrated database per test, the SEC-16 contention test (two child
+processes execute the same project; exactly one runs, the other gets `conflict`)
+and the US-058 global limiter shared by two processes. Postgres
 is always stopped and the temporary directory removed, also on failure or
 Ctrl-C. The `postgres` project only exists when `ZTAB_POSTGRES_LANE=1`, which the
 script sets.
