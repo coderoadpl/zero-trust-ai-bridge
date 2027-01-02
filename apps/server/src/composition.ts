@@ -997,7 +997,6 @@ export const compose = async (env: ServerEnv, overrides: CompositionOverrides = 
                 event: 'executor.failed',
                 projectId,
                 code: result.error.code,
-                message: result.error.message,
               });
               if (result.error.code !== 'conflict') await notifications.notifier.enqueue({ event: 'executor.crashed', projectId });
             }
