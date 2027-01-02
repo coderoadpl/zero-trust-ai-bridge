@@ -1,9 +1,10 @@
-import { readFile, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { once } from 'node:events';
+import { readFile, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { sql } from 'drizzle-orm';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 
 import { createAesGcmEncryptor } from '#adapters/crypto/encryptor.js';
@@ -20,6 +21,7 @@ import type { GlobalRateLimitPort, GoogleConnectionPlaintext, ConnectionOperatio
 
 import { buildApp } from './app.js';
 import type { AppDeps } from './composition.js';
+import { createBridgeListener } from './listener.node.js';
 
 const deps: AppDeps = {
   health: { pingDatabase: () => Promise.resolve(true) },
@@ -434,6 +436,55 @@ const serverSourceFiles = async (dir: string): Promise<readonly string[]> => {
   );
   return nested.flat();
 };
+
+describe('createBridgeListener', () => {
+  it('serves static files only for GET and HEAD and preserves ordinary encoded names', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ztab-static-files-'));
+    const server = createBridgeListener(deps, 'combined', directory);
+    onTestFinished(async () => {
+      try {
+        if (server.listening) {
+          await new Promise<void>((resolve, reject) => {
+            server.close((error) => { if (error === undefined) resolve(); else reject(error); });
+            if ('closeAllConnections' in server) server.closeAllConnections();
+          });
+        }
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+    const asset = 'export const asset = "ordinary";';
+    const percentAsset = 'export const asset = "percent";';
+    const fallback = '<html>SPA fallback</html>';
+    await writeFile(join(directory, 'a b.js'), asset);
+    await writeFile(join(directory, 'c%d.js'), percentAsset);
+    await writeFile(join(directory, 'index.html'), fallback);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('Expected a TCP listener');
+    const origin = `http://127.0.0.1:${String(address.port)}`;
+    const get = await fetch(`${origin}/a%20b.js`);
+    expect(get.status).toBe(200);
+    expect(get.headers.get('content-type')).toContain('javascript');
+    await expect(get.text()).resolves.toBe(asset);
+    const head = await fetch(`${origin}/a%20b.js`, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-type')).toBe(get.headers.get('content-type'));
+    expect(head.headers.get('content-length')).toBe(String(Buffer.byteLength(asset)));
+    await expect(head.text()).resolves.toBe('');
+    for (const method of ['POST', 'OPTIONS']) {
+      const response = await fetch(`${origin}/a%20b.js`, { method });
+      expect(response.status, method).toBe(404);
+      const body = await response.text();
+      expect(body, method).not.toContain(asset);
+      expect(body, method).not.toContain(fallback);
+    }
+    const percent = await fetch(`${origin}/c%25d.js`);
+    expect(percent.status).toBe(200);
+    await expect(percent.text()).resolves.toBe(fallback);
+  });
+});
 
 describe('buildApp', () => {
   it('limits public health to operational attestations', async () => {
