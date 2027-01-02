@@ -129,6 +129,7 @@ describe('sendTestNotification', () => {
 
 describe('reconcileAwaitingApprovalNotifications', () => {
   const ledger = (projects: readonly Project[]) => ({
+    clock: { nowIso: () => now },
     projects: { list: () => Promise.resolve(projects) },
     operationRecords: {
       listByProjectId: (id: string) =>
@@ -145,6 +146,40 @@ describe('reconcileAwaitingApprovalNotifications', () => {
     expect(enqueued).toBe(1);
     expect(events).toEqual([expect.objectContaining({ event: 'project.awaiting_approval', projectId })]);
   });
+
+  it.each(['2026-09-22T10:00:00.000Z', '2026-09-22T09:00:00.000Z'])(
+    'skips expired projects on restart and sends one reminder for the submission expiring at %s',
+    async (expiresAt) => {
+      const reminders = new Map<string, NotificationEvent>();
+      const notifier: NotifierPort = {
+        enabled: true,
+        enqueue: (event) => {
+          if (event.event !== 'project.awaiting_approval') throw new Error('Unexpected notification');
+          if (reminders.has(event.projectId)) return Promise.resolve(null);
+          reminders.set(event.projectId, event);
+          return Promise.resolve({ deliveryId });
+        },
+        lastDeliveryFailed: () => Promise.resolve(false),
+      };
+      const loaded: string[] = [];
+      const deps = {
+        ...ledger([project({ expiresAt: '2026-09-22T08:59:59.999Z' }), project({ id: otherProjectId, expiresAt })]),
+        clock: { nowIso: () => '2026-09-22T09:00:00.000Z' },
+        notifier,
+        operationRecords: {
+          listByProjectId: (id: string) => {
+            loaded.push(id);
+            return Promise.resolve([{ ...fullRecord(0), projectId: id }]);
+          },
+        },
+      };
+      const first = await reconcileAwaitingApprovalNotifications(deps);
+      const second = await reconcileAwaitingApprovalNotifications(deps);
+      expect([...reminders.keys()]).toEqual([otherProjectId]);
+      expect([first, second]).toEqual([1, 0]);
+      expect(loaded).toEqual([otherProjectId, otherProjectId]);
+    },
+  );
 
   it('counts only deliveries the outbox accepted and does nothing while notifications are off', async () => {
     const existing = recordingNotifier({ enqueueResult: null });
