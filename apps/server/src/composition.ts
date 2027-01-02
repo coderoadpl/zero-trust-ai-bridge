@@ -742,7 +742,12 @@ export const compose = async (env: ServerEnv, overrides: CompositionOverrides = 
       ? null
       : await loadBrokerCallerToken(env.ZTAB_BROKER_TOKEN_FILE);
   const eventBus = createInProcessEventBus();
-  const db = await createDb(env, encryptor, sha256Hasher, { events: eventBus });
+  const db = await createDb(env, encryptor, sha256Hasher, {
+    events: eventBus,
+    onIdleError: () => {
+      logError({ level: 'error', event: 'postgres.pool_idle_error' });
+    },
+  });
   const migrationsHead = await assertCurrentMigrations(db).catch(async (cause: unknown) => {
     await db.close();
     throw cause;

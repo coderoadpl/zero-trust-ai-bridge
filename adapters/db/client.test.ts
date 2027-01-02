@@ -2,7 +2,9 @@ import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
+import pg from 'pg';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createAesGcmEncryptor } from '#adapters/crypto/encryptor.js';
 import { sha256Hasher } from '#adapters/crypto/hasher.js';
@@ -22,6 +24,82 @@ const tempDataDir = async (): Promise<string> => {
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+const fakePostgres = async () => {
+  const env = serverEnvSchema.parse({
+    ZTAB_MASTER_KEY: masterKey,
+    ZTAB_DB_DRIVER: 'postgres',
+    DATABASE_URL: 'postgres://db.invalid/ztab',
+  });
+  const onIdleError = vi.fn();
+  const query = vi.fn(() => Promise.resolve({ rows: [{ value: 1 }] }));
+  const lockQuery = vi.fn<() => Promise<unknown>>();
+  const release = vi.fn();
+  const pool = Object.assign(new pg.Pool(), {
+    query,
+    connect: () => Promise.resolve({ query: lockQuery, release }),
+  });
+  const constructor = vi.spyOn(pg, 'Pool').mockImplementation(() => pool);
+  try {
+    const db = await createDb(env, encryptor, sha256Hasher, { onIdleError });
+    return { db, pool, onIdleError, query, lockQuery, release };
+  } finally {
+    constructor.mockRestore();
+  }
+};
+
+describe('Postgres pool', () => {
+  it('handles an idle error once without forwarding details or hiding query failures', async () => {
+    const { db, pool, onIdleError, query } = await fakePostgres();
+    try {
+      expect(() => pool.emit('error', new Error('planted-idle-detail'))).not.toThrow();
+      expect(onIdleError).toHaveBeenCalledExactlyOnceWith();
+      await expect(db.execute(sql`select 1 as value`)).resolves.toEqual({ rows: [{ value: 1 }] });
+      const failure = new Error('query failed');
+      query.mockRejectedValueOnce(failure);
+      await expect(db.execute(sql`select 1`)).rejects.toMatchObject({ cause: failure });
+      expect(onIdleError).toHaveBeenCalledTimes(1);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('discards the lock client once when advisory unlock rejects', async () => {
+    const { db, lockQuery, release } = await fakePostgres();
+    const failure = new Error('unlock failed');
+    lockQuery.mockResolvedValueOnce({ rows: [{ locked: true }] }).mockRejectedValueOnce(failure);
+    try {
+      await expect(db.repositories.projects.withExecutionLock('project', () => Promise.resolve(1))).rejects.toBe(failure);
+      expect(release).toHaveBeenCalledExactlyOnceWith(true);
+      await expect(db.health.pingDatabase()).resolves.toBe(true);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('discards a session when Postgres reports the advisory lock was not held', async () => {
+    const { db, lockQuery, release } = await fakePostgres();
+    lockQuery.mockResolvedValueOnce({ rows: [{ locked: true }] }).mockResolvedValueOnce({ rows: [{ unlocked: false }] });
+    try {
+      await expect(db.repositories.projects.withExecutionLock('project', () => Promise.resolve(1))).rejects.toThrow();
+      expect(release).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('returns a successfully unlocked client to the pool', async () => {
+    const { db, lockQuery, release } = await fakePostgres();
+    lockQuery.mockResolvedValueOnce({ rows: [{ locked: true }] }).mockResolvedValueOnce({ rows: [{ unlocked: true }] });
+    try {
+      await expect(db.repositories.projects.withExecutionLock('project', () => Promise.resolve(1))).resolves.toEqual({ ok: true, value: 1 });
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release).not.toHaveBeenCalledWith(true);
+    } finally {
+      await db.close();
+    }
+  });
 });
 
 describe('createDb', () => {
