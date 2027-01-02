@@ -212,7 +212,7 @@ Accepted at `882ba7a` after 2 fix rounds.
 17. the value file is opened with O_RDONLY|O_NOFOLLOW|O_NONBLOCK and checked with fstat on the same handle. A symlink returns ELOOP, which maps to the existing reason not_regular_file, so the CLI contract does not change. O_NONBLOCK lets a FIFO fail the regular-file check instead of hanging.
    - Alternative: O_NOFOLLOW only (a FIFO at the path would block the CLI on open)
    - Where: apps/cli/src/secret-input.ts readPrivateFile
-18. every sweeper call logs failures with a 'sweep' field naming which sweep failed (secret_versions, projects, ledger_retention) next to errorName, never the message. The interval calls for projects and ledger retention are covered too, not only secret-version destruction.
+18. every rejected sweeper call logs 'sweep.failed', a 'sweep' field naming which sweep failed (secret_versions, projects, ledger_retention, releases or backup) and code 'internal', never the exception name or message. A scheduled backup that returns an application error keeps that error's code. The interval calls for projects and ledger retention are covered too, not only secret-version destruction.
    - Alternative: log only the secret-version sweep, as the finding's literal scope said
    - Where: apps/server/src/sweeper.ts
 19. there is no automated FIFO test, because calling mkfifo from a test made knip report an unlisted binary (the knip config must not be loosened). I checked FIFO refusal once by hand with tsx instead.

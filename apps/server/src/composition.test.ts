@@ -24,6 +24,7 @@ import type {
   SecretMetadataPort,
   SecretsOperationDescriptor,
 } from '#core/server/index.js';
+import * as server from '#core/server/index.js';
 import { providerContextFor, secretsCustodyHandlers, serverEnvSchema, unmeteredQuota } from '#core/server/index.js';
 
 import { migrate } from '#adapters/db/migrate.js';
@@ -109,6 +110,35 @@ describe('compose', () => {
       }
     } finally {
       process.chdir(codeRoot);
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('logs the executor failure code and project id without the failure message', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ztab-compose-executor-'));
+    const env = serverEnvSchema.parse({ ZTAB_MASTER_KEY: masterKey, ZTAB_DB_PATH: dataDir, ...withFakeDrive });
+    const projectId = '00000000-0000-4000-8000-000000000999';
+    const marker = 'planted-executor-failure-detail';
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-09-22T08:00:00.000Z') });
+    try {
+      await migrate(env);
+      const deps = await compose(env);
+      const execute = vi.spyOn(server, 'executeProject').mockResolvedValueOnce(err(internal(marker)));
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await deps.executorQueue.enqueueProject(projectId);
+        const lines = stderr.mock.calls.map(([line]) => String(line));
+        expect(lines.join('')).not.toContain(marker);
+        expect(lines.map((line): unknown => JSON.parse(line))).toEqual([
+          { level: 'error', event: 'executor.failed', projectId, code: 'internal' },
+        ]);
+      } finally {
+        stderr.mockRestore();
+        execute.mockRestore();
+        await deps.close();
+      }
+    } finally {
+      vi.useRealTimers();
       await rm(dataDir, { recursive: true, force: true });
     }
   }, 30_000);

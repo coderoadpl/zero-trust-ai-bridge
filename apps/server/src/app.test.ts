@@ -1392,12 +1392,14 @@ describe('buildApp', () => {
       return true;
     });
     const secret = 'ztabo_00000000-0000-4000-8000-000000000002_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO12';
+    const failure = new Error(`connection reset ${secret}`);
+    failure.name = `planted-request-failure-${secret}`;
     const response = await (async () => {
       try {
         return await buildApp({
           ...deps,
           health: {
-            pingDatabase: () => Promise.reject(new Error(`connection reset ${secret}`)),
+            pingDatabase: () => Promise.reject(failure),
           },
         }).request('/api/health');
       } finally {

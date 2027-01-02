@@ -25,9 +25,9 @@ interface SweepHandle {
   close: () => void;
 }
 
-const logged = (sweep: string, run: Promise<unknown>): void => {
-  run.catch((cause: unknown) => {
-    logError({ level: 'error', event: 'sweep.failed', sweep, errorName: cause instanceof Error ? cause.name : 'Error' });
+const logged = (sweep: 'projects' | 'ledger_retention' | 'secret_versions' | 'releases', run: Promise<unknown>): void => {
+  run.catch(() => {
+    logError({ level: 'error', event: 'sweep.failed', sweep, code: 'internal' });
   });
 };
 
@@ -64,8 +64,8 @@ export const startBackupSweep = (
     if (running !== null) return;
     running = backup(clock.nowIso()).then((result) => {
       if (!result.ok) logError({ level: 'error', event: 'sweep.failed', sweep: 'backup', code: result.error.code });
-    }).catch((cause: unknown) => {
-      logError({ level: 'error', event: 'sweep.failed', sweep: 'backup', errorName: cause instanceof Error ? cause.name : 'Error' });
+    }).catch(() => {
+      logError({ level: 'error', event: 'sweep.failed', sweep: 'backup', code: 'internal' });
     }).finally(() => {
       running = null;
     });

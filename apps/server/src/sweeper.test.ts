@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { err, internal, ok, type AppError, type Result } from '#core/domain/index.js';
+import { conflict, err, ok, type AppError, type Result } from '#core/domain/index.js';
 
 import { startBackupSweep, startProjectSweep } from './sweeper.js';
 
@@ -68,7 +68,8 @@ describe('startProjectSweep', () => {
     expect(destroyExpiredVersions).toHaveBeenCalledTimes(2);
     expect(destroyExpiredVersions).toHaveBeenLastCalledWith(expect.objectContaining({ nowIso: '2026-11-13T09:00:00.000Z' }));
   });
-  it('logs a failed sweep by error name only instead of leaving an unhandled rejection', async () => {
+
+  it('classifies sweep rejections without logging custom error names or messages', async () => {
     vi.useFakeTimers();
     const lines: string[] = [];
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
@@ -79,7 +80,9 @@ describe('startProjectSweep', () => {
       clock: { nowIso: () => '2026-11-13T08:00:00.000Z' },
       ledgerRetentionDays: 7,
     });
-    const failure = new TypeError('planted-sweep-failure-detail');
+    const marker = 'planted-sweep-failure-detail';
+    const failure = new TypeError(`message: ${marker}`);
+    failure.name = `name: ${marker}`;
     destroyExpiredVersions.mockRejectedValue(failure);
     sweepExpired.mockRejectedValue(failure);
     sweepRetention.mockRejectedValue('not-an-error');
@@ -92,16 +95,16 @@ describe('startProjectSweep', () => {
       stderr.mockRestore();
     }
 
+    expect(lines.join('')).not.toContain(marker);
     const events = lines.map((line): unknown => JSON.parse(line));
     expect(events).toEqual(
       expect.arrayContaining([
-        { level: 'error', event: 'sweep.failed', sweep: 'secret_versions', errorName: 'TypeError' },
-        { level: 'error', event: 'sweep.failed', sweep: 'projects', errorName: 'TypeError' },
-        { level: 'error', event: 'sweep.failed', sweep: 'ledger_retention', errorName: 'Error' },
+        { level: 'error', event: 'sweep.failed', sweep: 'secret_versions', code: 'internal' },
+        { level: 'error', event: 'sweep.failed', sweep: 'projects', code: 'internal' },
+        { level: 'error', event: 'sweep.failed', sweep: 'ledger_retention', code: 'internal' },
       ]),
     );
     expect(events).toHaveLength(4);
-    expect(lines.join('')).not.toContain('planted-sweep-failure-detail');
   });
 });
 
@@ -168,9 +171,12 @@ describe('startBackupSweep', () => {
   it('logs only failure classifications and keeps scheduling after failures', async () => {
     vi.useFakeTimers();
     const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const marker = 'planted-backup-failure-detail';
+    const failure = new TypeError(`message: ${marker}`);
+    failure.name = `name: ${marker}`;
     const backup = vi.fn<() => Promise<Result<void, AppError>>>()
-      .mockResolvedValueOnce(err(internal('private detail')))
-      .mockRejectedValueOnce(new TypeError('private detail'))
+      .mockResolvedValueOnce(err(conflict(marker)))
+      .mockRejectedValueOnce(failure)
       .mockResolvedValue(ok(undefined));
     const clock = { nowIso: () => '2026-09-22T08:00:00.000Z' };
     const disabled = startBackupSweep(clock, undefined, 1, undefined);
@@ -179,9 +185,11 @@ describe('startBackupSweep', () => {
     try {
       await vi.advanceTimersByTimeAsync(10_800_000);
       expect(backup).toHaveBeenCalledTimes(3);
-      expect(log.mock.calls.map(([line]): unknown => JSON.parse(String(line)))).toEqual([
+      const lines = log.mock.calls.map(([line]) => String(line));
+      expect(lines.join('')).not.toContain(marker);
+      expect(lines.map((line): unknown => JSON.parse(line))).toEqual([
+        { level: 'error', event: 'sweep.failed', sweep: 'backup', code: 'conflict' },
         { level: 'error', event: 'sweep.failed', sweep: 'backup', code: 'internal' },
-        { level: 'error', event: 'sweep.failed', sweep: 'backup', errorName: 'TypeError' },
       ]);
     } finally {
       await handle.close();
