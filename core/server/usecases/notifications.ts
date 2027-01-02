@@ -1,8 +1,8 @@
 import type { NotificationCounts, NotificationEvent, NotificationTestOutput } from '#core/contract/index.js';
-import { err, internal, ok, validation, type AppError, type Project, type Result } from '#core/domain/index.js';
+import { err, internal, isProjectExpiredAt, ok, validation, type AppError, type Project, type Result } from '#core/domain/index.js';
 
 import { authorizeOwner, type UseCaseContext } from '../authorize.js';
-import type { LedgerRepositories, NotifierPort, OperationRecordPlaintext } from '../ports.js';
+import type { Clock, LedgerRepositories, NotifierPort, OperationRecordPlaintext } from '../ports.js';
 
 type CountedOperation = Pick<OperationRecordPlaintext, 'kind' | 'status'>;
 
@@ -53,14 +53,15 @@ export const sendTestNotification = async (
 };
 
 export const reconcileAwaitingApprovalNotifications = async (deps: {
+  clock: Clock;
   notifier: NotifierPort;
   projects: Pick<LedgerRepositories['projects'], 'list'>;
   operationRecords: Pick<LedgerRepositories['operationRecords'], 'listByProjectId'>;
 }): Promise<number> => {
   if (!deps.notifier.enabled) return 0;
-  const submitted = (await deps.projects.list()).filter((project) => project.status === 'submitted');
   let enqueued = 0;
-  for (const project of submitted) {
+  for (const project of await deps.projects.list()) {
+    if (project.status !== 'submitted' || isProjectExpiredAt(project.expiresAt, deps.clock.nowIso())) continue;
     const event = awaitingApprovalEvent(project, await deps.operationRecords.listByProjectId(project.id));
     if (event !== null && (await deps.notifier.enqueue(event)) !== null) enqueued += 1;
   }
