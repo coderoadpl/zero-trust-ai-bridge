@@ -360,10 +360,12 @@ target state, renders, then captures it again; if the two captures differ the
 preview is `unavailable` and cannot be approved, so the bound `preStateHash`
 always describes the state the owner saw. The executor re-captures the target
 state and compares hashes; a mismatch fails the item with `stale_target` unless
-the owner approved with `allowStale`. Project and approval TTLs are evaluated
-with one shared predicate (`isProjectExpiredAt`, strict `now > expiresAt`)
-across the approve path, the executor and the sweeper, so the three cannot
-disagree at the boundary instant. Per-project execution holds a Postgres
+the owner approved with `allowStale`. Project TTLs expire only when
+`now > expiresAt`: the approve path and the executor use `isProjectExpiredAt`,
+and the sweeper applies the equivalent SQL predicate `expiresAt < now`. In
+approval mode the executor calls `validateApproval`, which rejects an approval
+when `now >= expiresAt`. At a shared cutoff instant the project is not yet
+expired, but the approval is invalid. Per-project execution holds a Postgres
 advisory lock on a pinned connection, so two server processes cannot execute
 the same project concurrently.
 
