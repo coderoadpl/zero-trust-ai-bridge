@@ -438,21 +438,24 @@ const serverSourceFiles = async (dir: string): Promise<readonly string[]> => {
 };
 
 describe('createBridgeListener', () => {
-  it('serves static files only for GET and HEAD and preserves ordinary encoded names', async () => {
+  it('serves encoded static assets for GET and HEAD, rejects POST and OPTIONS, and falls back for percent-bearing names', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'ztab-static-files-'));
-    const server = createBridgeListener(deps, 'combined', directory);
+    const started: ReturnType<typeof createBridgeListener>[] = [];
     onTestFinished(async () => {
       try {
-        if (server.listening) {
+        for (const listener of started) {
+          if (!listener.listening) continue;
           await new Promise<void>((resolve, reject) => {
-            server.close((error) => { if (error === undefined) resolve(); else reject(error); });
-            if ('closeAllConnections' in server) server.closeAllConnections();
+            listener.close((error) => { if (error === undefined) resolve(); else reject(error); });
+            if ('closeAllConnections' in listener) listener.closeAllConnections();
           });
         }
       } finally {
         await rm(directory, { recursive: true, force: true });
       }
     });
+    const server = createBridgeListener(deps, 'combined', directory);
+    started.push(server);
     const asset = 'export const asset = "ordinary";';
     const percentAsset = 'export const asset = "percent";';
     const fallback = '<html>SPA fallback</html>';
