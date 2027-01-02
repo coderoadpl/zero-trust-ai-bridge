@@ -8,6 +8,7 @@ import { drizzle as drizzleNodePg } from 'drizzle-orm/node-postgres';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import pg from 'pg';
+import { z } from 'zod';
 
 import type {
   EncryptorPort,
@@ -182,19 +183,31 @@ const pgliteHandle = async (
   };
 };
 
-const nodePgHandle = (connectionString: string, migrationsSchema: string, encryptor: EncryptorPort, hasher: HasherPort, events: StatusEventPublisher | undefined): DbHandle => {
+interface DbOptions {
+  pgliteLoadDataDir?: Blob | File;
+  events?: StatusEventPublisher;
+  onIdleError?: () => void;
+}
+
+const confirmedUnlock = z.object({ rows: z.tuple([z.object({ unlocked: z.literal(true) })]) });
+
+const nodePgHandle = (connectionString: string, migrationsSchema: string, encryptor: EncryptorPort, hasher: HasherPort, { events, onIdleError }: DbOptions): DbHandle => {
   const pool = new pg.Pool({ connectionString });
+  pool.on('error', () => onIdleError?.());
   const db = drizzleNodePg(pool, { schema });
   const executionLocker = projectExecutionLocker(async (projectId) => {
     const client = await pool.connect();
+    let discard = false;
     return {
       tryLock: async () =>
         locked(await client.query('select pg_try_advisory_lock(hashtextextended($1, 0)) as locked', [projectId])),
       unlock: async () => {
-        await client.query('select pg_advisory_unlock(hashtextextended($1, 0))', [projectId]);
+        discard = true;
+        confirmedUnlock.parse(await client.query('select pg_advisory_unlock(hashtextextended($1, 0)) as unlocked', [projectId]));
+        discard = false;
       },
       close: () => {
-        client.release();
+        client.release(discard);
       },
     };
   });
@@ -218,11 +231,11 @@ export const createDb = async (
   env: ServerEnv,
   encryptor: EncryptorPort,
   hasher: HasherPort,
-  options: { pgliteLoadDataDir?: Blob | File; events?: StatusEventPublisher } = {},
+  options: DbOptions = {},
 ): Promise<DbHandle> => {
   if (env.ZTAB_DB_DRIVER === 'pglite') return pgliteHandle(env.ZTAB_DB_PATH, env.ZTAB_DB_MIGRATIONS_SCHEMA, encryptor, hasher, options.pgliteLoadDataDir, options.events);
   if (env.DATABASE_URL === undefined) {
     throw new Error('DATABASE_URL is required when ZTAB_DB_DRIVER=postgres');
   }
-  return nodePgHandle(env.DATABASE_URL, env.ZTAB_DB_MIGRATIONS_SCHEMA, encryptor, hasher, options.events);
+  return nodePgHandle(env.DATABASE_URL, env.ZTAB_DB_MIGRATIONS_SCHEMA, encryptor, hasher, options);
 };
